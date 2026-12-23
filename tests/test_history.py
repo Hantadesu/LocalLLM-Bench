@@ -214,6 +214,8 @@ class HistoryTests(unittest.TestCase):
         self.assertIn("legacy", data["warnings"])
         self.assertIn("0.2.0", report.render(data))
         self.assertEqual(data["series"][0]["cache_state"], "unknown")
+        row = data["series"][0]["runs"][0]
+        self.assertEqual((row["finish_reason"], row["model_check"]), ("unknown", "unknown"))
 
     def test_history_cli_local_json_listing_and_new_report(self):
         for i in range(3):

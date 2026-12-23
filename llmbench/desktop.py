@@ -298,6 +298,14 @@ class App:
 
     def _advanced_label(self):
         caption = self.t("More models · Context · Load", "更多模型 · 上下文 · 并发与监控")
+        extra = len(self._value("extra").split())
+        width = self._value("concurrency")
+        if extra or width != "1":
+            caption = self.t("Settings", "高级设置")
+            if extra:
+                caption += self.t(f" · {extra} extra", f" · 追加 {extra} 组")
+            if width.isascii() and width.isdecimal() and len(width) <= 2:
+                caption += self.t(f" · {width} parallel", f" · 并发 {width}")
         if self.options["monitor"].get():
             caption += self.t("  ·  Live", "  ·  已开启")
         self.advanced.configure(text=caption)
@@ -305,6 +313,7 @@ class App:
     def _advanced(self):
         t = self.t
         dialog, pane = self._dialog(t("Advanced settings", "高级设置"))
+        dialog.bind("<Destroy>", lambda event: self._advanced_label() if event.widget is dialog else None)
         row = _frame(pane)
         row.pack(fill="x", pady=6)
         for n, (key, caption) in enumerate(
@@ -359,6 +368,7 @@ class App:
         self.reveal.set(False)
         if self.view == "run" and hasattr(self, "a") and self.a.winfo_exists():
             self._choices()
+            self._advanced_label()
 
     def _choices(self):
         labels = [
@@ -654,23 +664,52 @@ class App:
     def _series_table(self, rows):
         t = self.t
         sheet = _frame(self.right)
-        sheet.pack(fill="both", expand=True, pady=4)
+        history_view = self.data["order"] == "history"
+        sheet.pack(fill="both", expand=not history_view, pady=4)
         titles = ["", t("First ms", "首段 ms"), t("Total ms", "总计 ms"), "Tokens", "tok/s"]
         for col, title in enumerate(titles):
             sheet.columnconfigure(col, weight=int(col > 0))
             _label(sheet, title, MUTED, 9, True).grid(row=0, column=col, sticky="e", padx=3)
         for i, (letter, row) in enumerate(zip(LETTERS, rows, strict=False), 1):
-            _label(sheet, letter, TEAL, 10, True).grid(row=i, column=0, sticky="w", pady=4)
+            _label(sheet, letter, TEAL, 10, True).grid(row=i, column=0, sticky="w", pady=2)
             for col, value in enumerate(row, 1):
                 text = insights.fmt(value, 0 if col == 3 else 2)
                 _label(sheet, text, INK, 10).grid(row=i, column=col, sticky="e", padx=3)
-        if self.data["order"] == "history":
-            _label(
-                self.right,
-                t("Selected order · Save HTML for charts", "按所选顺序展示 · 保存 HTML 查看折线图"),
-                MUTED,
-                9,
-            ).pack(fill="x", pady=6)
+        if history_view:
+            self.trend = tk.Canvas(self.right, bg=PAPER, height=94, width=320, highlightthickness=0)
+            self.trend.pack(fill="both", expand=True, pady=(2, 8))
+            self.trend.bind("<Configure>", lambda event: self._draw_trend(rows, event.width))
+
+    def _draw_trend(self, rows, width):
+        """Use the same zero baseline and selection order as the HTML trend."""
+        chart = self.trend
+        chart.delete("all")
+        # Leave space for the metric and series labels when the window grows.
+        height = max(94, chart.winfo_height())
+        span = min(height - 50, width / 4)
+        top = (height - span) / 2
+        bottom = top + span
+        for panel, (index, label) in enumerate(
+            ((0, self.t("First ms", "首段 ms")), (1, self.t("Total ms", "总计 ms")), (3, "tok/s"))
+        ):
+            left, right = width * panel / 3 + 9, width * (panel + 1) / 3 - 9
+            center = (left + right) / 2
+            chart.create_text(center, top - 15, text=label, fill=INK, font="TkSmallCaptionFont")
+            values = [row[index] for row in rows]
+            if None in values:
+                chart.create_text(center, height / 2, text="N/A", fill=MUTED)
+                continue
+            for y in (top, height / 2, bottom):
+                chart.create_line(left, y, right, y, fill=LINE)
+            high = max(values) or 1
+            points = [
+                (left + (right - left) * i / (len(rows) - 1), bottom - span * value / high)
+                for i, value in enumerate(values)
+            ]
+            chart.create_line(*points, fill=TEAL, width=2, tags="series")
+            for letter, (x, y) in zip(LETTERS, points, strict=False):
+                chart.create_oval(x - 3, y - 3, x + 3, y + 3, fill=TEAL, outline=PAPER)
+                chart.create_text(x, bottom + 14, text=letter, fill=MUTED, font="TkSmallCaptionFont")
 
     def _details(self):
         t = self.t

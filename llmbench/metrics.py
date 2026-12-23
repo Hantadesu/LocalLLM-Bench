@@ -174,7 +174,20 @@ def warnings_for(data):
     if any(r.get("model_check") == "different" for r in rows):
         flags.append("model")
     states = {cache_state(g["runs"]) for g in groups}
-    if "mixed" in states or "partial" in states or len(states) > 1:
+    # Two requests can both hit the cache but reuse very different prefixes.
+    # Only compare counts directly for prompts with the same reported length.
+    depths = {}
+    for row in rows:
+        prompt = number(row.get("prompt_tokens"), True)
+        reused = number(row.get("cached_tokens"), True)
+        if prompt and reused is not None:
+            depths.setdefault(prompt, set()).add(reused)
+    if (
+        "mixed" in states
+        or "partial" in states
+        or len(states) > 1
+        or any(len(d) > 1 for d in depths.values())
+    ):
         flags.append("cache_differs")
     if data.get("no_cache_prompt"):
         if any(number(r.get("cached_tokens"), True) for r in rows):
@@ -310,6 +323,8 @@ def clean_report(data):
             validate_interval(interval)
         if not data["demo"]:
             for row in cleaned:
+                row.setdefault("finish_reason", "unknown")
+                row.setdefault("model_check", "unknown")
                 count = row["completion_tokens"]
                 row["hit_output_cap"] = None if count is None else count >= limit
         result = {

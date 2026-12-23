@@ -241,7 +241,11 @@ class Sampler:
             point = snapshot()
             self.points.append(point)
             if self.callback and not self._stop.is_set():
-                self.callback(_interval(self.points[-2], point))
+                values = _interval(self.points[-2], point)
+                values.pop("vram_peak_mib", None)
+                if "vram_peak_mib" in point.gpu:
+                    values["vram_used_mib"] = point.gpu["vram_peak_mib"]
+                self.callback(values)
 
     def __enter__(self):
         self.points.append(snapshot())
