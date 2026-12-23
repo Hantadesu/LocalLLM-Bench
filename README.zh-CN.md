@@ -1,8 +1,8 @@
 # LocalLLM-Bench 中文指南
 
-**哪个本地模型先出字？哪一个更快答完？** 用同一项任务实测一个模型或对比两个模型。既能查看首段正文延迟、端到端速度和每轮波动，也可以在加载模型前估算权重和 KV 缓存需要的空间。
+**哪个本地模型先出字？哪一个更快答完？** 用同一项任务对比 1 到 8 个本机聊天模型，查看首段正文延迟、并发吞吐、缓存命中与波动。可选监控显存、CPU、GPU 和功耗，保存后能离线查看历史趋势。
 
-[English](README.md) · [下载 ZIP](https://github.com/Hantadesu/LocalLLM-Bench/archive/refs/heads/main.zip) · [隐私说明](#隐私边界) · [更新记录](CHANGELOG.md)
+[English](README.md) · [发布版本](https://github.com/Hantadesu/LocalLLM-Bench/releases/latest) · [源码 ZIP](https://github.com/Hantadesu/LocalLLM-Bench/archive/refs/heads/main.zip) · [隐私说明](#隐私边界) · [更新记录](CHANGELOG.md)
 
 Python 3.10 及以上 · 标准库 · Windows、macOS、Linux · [MIT 许可](LICENSE)
 
@@ -12,10 +12,11 @@ Python 3.10 及以上 · 标准库 · Windows、macOS、Linux · [MIT 许可](LI
 
 ## 一分钟上手
 
-先完整解压 ZIP。演示无需显卡、模型、联网或安装第三方包。
+**Windows x64 免安装版**　[下载便携 ZIP](https://github.com/Hantadesu/LocalLLM-Bench/releases/latest/download/LocalLLM-Bench-Windows-x64.zip)，完整解压到可写的本地目录，双击 `Start-Windows-ZH.cmd` 打开中文桌面版。`Start-Windows.cmd` 打开英文桌面版，`Terminal.cmd` 打开终端菜单。包内已有 Python 和 Tcl/Tk。请保留完整目录。演示无需模型、联网或管理员权限。
 
-- **Windows 中文桌面版**可双击 `Start-Windows-ZH.cmd`。需要 Python 自带的 Tcl/Tk。窗口右上角可以切换中英文。
-- **Windows 终端菜单**可双击 `Start-Windows.cmd`。要使用中文菜单，在终端输入 `python bench.py --lang zh`。
+**已有 Python 3.10 或更高版本**　可[下载单文件应用](https://github.com/Hantadesu/LocalLLM-Bench/releases/latest/download/LocalLLM-Bench.pyz)，运行 `python -I -S -B LocalLLM-Bench.pyz gui --lang zh`。下方示例基于源码版，单文件版请把 `bench.py` 换为 `LocalLLM-Bench.pyz`。
+
+- **Windows 源码版**可双击 `Start-Windows-ZH.cmd` 打开中文桌面，需要 Python 自带的 Tcl/Tk。源码版的 `Start-Windows.cmd` 打开终端菜单。使用中文菜单可运行 `python bench.py --lang zh`。
 - **macOS 或 Linux** 可在 `bench.py` 所在文件夹打开终端，按需把下方命令中的 `python` 换成 `python3`。
 
 ```sh
@@ -33,9 +34,9 @@ python bench.py demo --lang zh --save
 
 1. 打开“模型测试”，选择接口并确认端口。LM Studio 默认使用 `1234`，原生 Ollama 默认使用 `11434`。
 2. 点“读取模型列表”。默认只显示编号。需要辨认模型时，在私密环境中勾选“显示模型 ID”。模型 ID 可能含有文件路径。
-3. 选择 A。想做对比时再选择 B。避开嵌入模型，确认所选模型在本机运行。
-4. 选择任务、轮数和输出上限，点“开始测试”。开始时界面会自动隐藏模型名。点“停止”可以中断客户端等待。服务端是否立即停止生成取决于后端。
-5. 查看中位数和 A/B 变化。需要留存时点“保存 HTML 和 JSON”，也可勾选“另存 CSV”。文件夹编号会显示在窗口底部。
+3. 选择 A，按需选择 B。在“更多模型 · 上下文 · 并发与监控”中可以继续追加 C 到 H 的编号，设置并发、采样、缓存请求和模型核验。避开嵌入模型，确认所选模型在本机运行。
+4. 选择任务、轮数和输出上限，点“开始测试”。“私有文本”任务会在开始时让你选择文件。界面会自动隐藏模型名。点“停止”可中断全部客户端等待。服务端是否立即停止生成取决于后端。
+5. 查看中位数，点“响应核验、负载与稳定性”核对截断、实际输入长度和资源读数。需要留存时点“保存 HTML 和 JSON”，也可勾选“另存 CSV”。文件夹编号显示在窗口底部。
 
 ### LM Studio、llama.cpp 和兼容接口
 
@@ -43,11 +44,14 @@ python bench.py demo --lang zh --save
 
 ```sh
 python bench.py models --lang zh
+python bench.py run --pick --runs 6 --lang zh --save
 python bench.py run --models 1 --lang zh --save
-python bench.py run --models 1 2 --runs 5 --warmups 1 --max-tokens 256 --lang zh --save --csv
+python bench.py run --models 1 2 3 --runs 20 --order alternate --max-tokens 256 --lang zh --save --csv
 ```
 
-- **查看模型名**需要显式执行 `python bench.py models --show-ids`。请勿在录屏或保存终端输出时使用。交互菜单中可在选择模型时输入 `show`。编号从 1 开始，每次运行会重新读取当前列表，测试期间请保持列表稳定。
+- **交互选择**时可用 `run --pick` 在私密终端查看模型 ID 并从同一份列表中选择。交互菜单中也可输入 `show`。录屏或重定向时请勿显示 ID。
+- **锁定编号**能避免两次命令之间模型顺序变化造成误选。编号从 1 开始，普通 `--models` 对应本次获取的列表。运行 `python bench.py models --show-ids` 后，将打印的完整 `--expect-list` 选项附在 `run --models 1 2` 后。列表、端口或后端改变时，程序在发送生成请求前停止。校验值能关联同一列表，请勿公开。
+- **按名称批量测试**可用 `python bench.py run --model-file models.local.txt --strict-model`。在私有 UTF-8 文件里按目标顺序每行填写一个完整 ID，最多 8 个。严格核验要求每次响应均提供匹配的 ID，别名不一致也会停止。名称一致无法证明权重文件相同。
 - **需要认证**时，请保留服务的认证设置，在 `models` 和 `run` 后分别加 `--ask-key`，按隐藏输入提示键入专用于该本机服务的密钥。不要把密钥贴进命令、截图、模型名或公开反馈中。该选项仅供命令行的 OpenAI 兼容接口使用。
 
 ### 原生 Ollama
@@ -57,22 +61,39 @@ python bench.py run --models 1 2 --runs 5 --warmups 1 --max-tokens 256 --lang zh
 ```sh
 python bench.py models --backend ollama --lang zh
 python bench.py run --backend ollama --models 1 --workload chinese --lang zh --save
+python bench.py run --backend ollama --models 1 --workload long --input-tokens 4096 --num-ctx 8192 --lang zh --save
 ```
 
 ## 怎样公平地对比
 
 | 设置 | 默认值 | 含义 |
 | --- | --- | --- |
-| `--workload` | `paper` | 英文科普。还可选 `chinese` 中文科普或 `code` Python 编程。使用[固定任务](llmbench/engine.py)，温度为 0。 |
+| `--workload` | `paper` | 英文科普。还可选 `chinese` 中文科普、`code` Python 编程或 `long` 长上下文。[内置任务](llmbench/workloads.py)和私有文本均使用温度 0。 |
 | `--runs` / `--warmups` | `3` / `1` | 每组正式测试 1 到 50 轮，预热 0 到 5 次。预热不计入统计。 |
 | `--max-tokens` | `128` | 输出上限可设为 1 到 65,536。推理模型长时间没有正文时可调高。 |
-| `--order` | `grouped` | 先测完 A 再测 B。`alternate` 按 AB、BA、AB… 交替。显存放不下两个模型时，切换可能引起重复加载。 |
+| `--order` | `grouped` | 每次完整测完一个模型。`alternate` 每批反转顺序，例如 ABC、CBA、ABC。模型无法同时驻留时，切换可能引起重复加载。 |
+| `--concurrency` | `1` | 同一模型每批并发 1 到 16 个请求，不超过正式请求总数。预热始终串行。 |
+| `--monitor` | 关闭 | 采集系统负载、显存和功率。`--sample-interval` 范围为 0.1 到 10 秒，默认 0.5 秒。 |
 | `--timeout` | `run` 为 120 秒 | 每次请求的超时设置，大于 0 且不超过 3,600 秒。`models` 默认为 10 秒。 |
 | `--lang` | `en` | 使用 `zh` 显示中文菜单、提示和报告。 |
 
 **首段正文延迟**从发起请求计时，到收到首段包含非空白字符的正文。单独的推理字段不算正文。**总耗时**包括首段等待和后续生成，直至收到正常结束标记。**端到端速度**等于服务返回的输出 token 数除以总秒数。**解码速度**只在后端明确返回生成计时的情况下计算。
 
-报告展示逐轮结果、中位数和最小至最大值。达到 20 轮时还显示第 95 百分位数。缺少 token 计数时用 `N/A` 或空值表示。任何一轮缺失某项，该项就不计算中位数。比较时请同时看输出长度，并尽量固定模型版本、上下文、缓存、GPU 卸载和电源设置。分词方式、推理 token 计数和模型加载都会影响结果。速度无法代表回答质量。
+先检查截断、输出长度和缓存命中。上下文耗尽可能使模型在低于输出上限时提前结束。后端没有提供结束原因或缓存计数时，报告标为未知。2 次起计算样本变异系数，6 次起显示中位数 95% 置信区间，20 次起显示 P5 和 P95。任何一轮缺失某项，该项统计值就显示 `N/A`。比较时请固定模型版本、上下文、缓存、GPU 卸载和电源设置。速度无法代表回答质量。
+
+## 长输入、自定义任务与并发负载
+
+```sh
+python bench.py run --models 1 --port 8080 --workload long --input-tokens 4096 --no-cache-prompt --lang zh --save
+python bench.py run --models 1 --prompt-file task.local.txt --runs 8 --concurrency 2 --lang zh --save
+python bench.py run --models 1 --runs 20 --concurrency 4 --monitor --sample-interval 0.5 --lang zh --save --csv
+```
+
+- **长上下文**使用可重复生成的英文段落。输入目标范围为 256 到 131,072，默认 4,096。不同分词器的实际计数会有差异，需给输出预留空间。原生 Ollama 可用 `--num-ctx` 设置上下文窗口，其他服务需在服务端设置。
+- **缓存**默认遵循服务配置。`--no-cache-prompt` 向 llama.cpp 等兼容接口发送 `cache_prompt=false`。请核对实际命中，其他服务可能忽略或拒绝该参数。命中 0 与后端未返回计数会分开显示。
+- **自定义任务**使用非空 UTF-8 普通文件，最大 256 KiB，不能同时指定内置任务。每次请求都会把文本发给本机服务。请将文件放在私密目录，远离版本库和云同步目录。
+- **并发**示例中的每个模型共发 20 次正式请求，每批 4 个，共 5 批。总吞吐按各批实际用时计算。请同时观察单请求延迟，服务端可能排队。
+- **监控**会增加开销。CPU 利用率支持 Linux、Windows 和 macOS。显存及 GPU 读数支持可用的 NVIDIA 工具和 Linux AMD 驱动接口。Linux 能读取 RAPL 计数器时会显示 CPU 封装功率。读数包含其他进程，CPU 与 GPU 的焦耳数和每焦耳 token 数分开计算，采样不足时显示 `N/A`。
 
 ## 分别测试，再离线对比
 
@@ -82,9 +103,13 @@ python bench.py run --backend ollama --models 1 --workload chinese --lang zh --s
 python bench.py run --models 1 --save
 python bench.py run --models 2 --save
 python bench.py compare run-001 run-002 --lang zh --save
+python bench.py history --lang zh
+python bench.py history run-001 run-002 run-003:B --lang zh --save
 ```
 
-将编号换成实际保存的文件夹名。双模型报告需要指定组别，例如 `run-003:B`。历史对比仅读取当前版本的实测结果，要求接口、任务、输出上限及预热次数一致。它不访问模型服务，无法自动核对硬件或模型身份。如需记住 A/B 对应关系，请自行在私密位置记录。
+请使用真实报告编号。多模型报告必须指定组别，例如 `run-003:B`。单独运行 `history` 列出最近的本机报告。按时间顺序传入 2 到 8 组数据即可画出趋势图，桌面版在“历史对比”页选择。“历史趋势”使用选择顺序，导出时省略时间戳和原始编号。
+
+可以读取 0.2.0 和 0.3.0 的实测报告。接口、任务、输出上限、预热、并发、上下文和缓存请求设置须一致。旧版缺少的记录按未知处理。程序不访问模型服务，无法自动核对硬件、权重和服务配置。对比不同报告中的私有任务前，请确认原文一致，再勾选确认项或添加 `--same-prompt`。
 
 ## 估算显存和内存
 
@@ -104,7 +129,7 @@ python bench.py memory --params-b 7 --bits 4 8 --context 8192 --kv 32 8 128 --bu
 
 ## 隐私边界
 
-- 客户端没有遥测、上传、自动下载模型或更新检查。它忽略系统代理，拒绝重定向。测试时，所选模型 ID、固定任务及生成设置会发往指定的本机端口。若主动选择密钥认证，密钥仅通过请求头发送。
+- 客户端没有遥测、上传、自动下载模型或更新检查。它忽略系统代理，拒绝重定向。测试时，所选模型 ID、任务文本及生成设置会发往指定的本机端口。若主动选择密钥认证，密钥仅通过请求头发送。
 - [导出字段白名单](llmbench/metrics.py) 排除模型名、密钥、提示词与回答正文、路径、主机名、硬件标识和时间戳。性能数值本身仍可能反映设备特征。
 - 需要严格保密时，请使用不参与云同步的文件夹，核对本机服务的日志和转发设置。终端历史、系统备份、截图、浏览器记录和文件系统时间戳由本机环境管理。分享前请检查文件内容。
 
@@ -115,7 +140,7 @@ python bench.py memory --params-b 7 --bits 4 8 --context 8192 --kv 32 8 128 --bu
 | 无法连接 | 确认服务已启动、接口类型正确、端口与 IPv4 回环设置一致。 |
 | 没有正文 | 选择聊天模型，或提高输出上限。 |
 | 没有速度数据 | 检查后端是否在流式响应中返回 token 计数或生成耗时。 |
-| 打不开桌面版 | 使用终端菜单，或安装带 Tcl/Tk 的 Python。 |
+| 打不开桌面版或中文空白 | 使用中文终端菜单，或选择支持中文字体的系统 Python 和 Tcl/Tk。 |
 | 无法保存或对比 | 确认工作目录可写，`reports/` 为普通目录，未使用符号链接或目录联接。 |
 
 [开发与测试](CONTRIBUTING.md) · [测量细节](docs/measurements.md) · [安全说明](SECURITY.md) · [MIT 许可](LICENSE)

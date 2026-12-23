@@ -64,7 +64,7 @@ class CommandTests(unittest.TestCase):
                 ["--timeout", "nan"],
                 ["--warmups", "6"],
                 ["1"],
-                ["2", "3"],
+                ["2", "3", "4", "5", "6", "7", "8", "9"],
             ):
                 self.invoke("run", "--models", "1", *args, status=1)
         self.assertEqual(list(Path.cwd().iterdir()), [])

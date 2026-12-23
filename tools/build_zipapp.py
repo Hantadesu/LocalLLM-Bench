@@ -12,13 +12,16 @@ PACKAGE_FILES = (
     "desktop.py",
     "engine.py",
     "hardware.py",
+    "insights.py",
     "labels.py",
     "metrics.py",
+    "monitor.py",
     "report.css",
     "report.py",
     "runner.py",
     "storage.py",
     "transport.py",
+    "workloads.py",
 )
 
 

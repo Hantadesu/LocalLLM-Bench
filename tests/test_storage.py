@@ -17,7 +17,7 @@ from llmbench.transport import BenchError
 
 
 def measured():
-    return dict(synthetic(), demo=False, backend="openai")
+    return clean_report(dict(synthetic(), demo=False, backend="openai"))
 
 
 class StorageTests(unittest.TestCase):
@@ -60,7 +60,7 @@ class StorageTests(unittest.TestCase):
         for key, value in [
             ("backend", "elsewhere"),
             ("order", "unknown"),
-            ("workload", "custom"),
+            ("workload", "unknown-task"),
             ("warmups", False),
             ("max_tokens", float("inf")),
             ("series", []),

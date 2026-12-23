@@ -9,3 +9,5 @@ include tests/test_hardware.py tests/test_protocols.py tests/test_report.py
 include tests/test_server_metrics.py tests/test_storage.py
 prune reports
 prune models
+include tools/build_windows.py tools/check_windows.py
+include tests/test_history.py tests/test_measurements.py tests/test_parallel.py tests/test_windows.py

@@ -27,13 +27,19 @@ dd {margin:2px 0 0;font-weight:600;font-size:14px}
 .card small {font-weight:500;white-space:nowrap;font-size:12px}
 .scale {display:contents}
 .scale>* {margin:12px 0 3px}
-.scale b,.a {color:var(--a)}
-.b b,.b {color:var(--b)}
+.a {--series:var(--a)}
+.b {--series:var(--b)}
+.c {--series:#995213}
+.d {--series:#7c4494}
+.e {--series:#20669b}
+.f {--series:#8a3960}
+.g {--series:#496515}
+.h {--series:#495671}
+th[scope=row],.scale b,.band b {color:var(--series, var(--ink))}
 .scale strong {font-size:18px;font-weight:660;letter-spacing:-.025em;white-space:nowrap;text-align:right}
 .scale em {font-size:12px;font-style:normal;font-weight:500}
 .track {background:#edf1f5;height:7px;flex:1;border-radius:3px;overflow:hidden}
-.track i {display:block;height:100%;background:var(--a);border-radius:3px}
-.b .track i {background:var(--b)}
+.track i {display:block;height:100%;background:var(--series);border-radius:3px}
 .range {text-align:right;font-size:12px}
 .card p {border-top:1px solid #e6ecf1;margin-top:14px;padding-top:10px;font-weight:550}
 .sheet {overflow:hidden;overflow-x:auto;margin-bottom:10px}
@@ -46,6 +52,15 @@ tbody th {font-size:14px}
 .delta td,.delta th {background:#f7f9fc;font-size:14px}
 .good {color:#006452}
 .bad {color:#a44117}
+.notices {margin:0 0 18px;padding:12px 20px 12px 30px;background:#fff3dd;border-left:3px solid #d88a2a;border-radius:4px;color:#76420c;font-size:13px}
+.trends {margin-top:12px}
+.trend,.band {background:white;border:1px solid var(--line);border-radius:10px;padding:15px 18px}
+.trend svg {width:100%;color:var(--a);margin:10px 0 3px}
+.trend text {font-size:12px;fill:var(--sub)}
+.endpoints {display:flex;flex-wrap:wrap;justify-content:space-between;font-size:14px}
+.band {display:flex;align-items:baseline;gap:12px;margin:6px 0 10px}
+.band dl {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px 12px;margin:0;flex:1}
+.band dl div {overflow-wrap:anywhere}
 .notes {margin:22px 0}
 footer {padding-top:14px;border-top:1px solid var(--line);flex-wrap:wrap}
 @media screen and (max-width:920px) {
@@ -53,6 +68,7 @@ footer {padding-top:14px;border-top:1px solid var(--line);flex-wrap:wrap}
   .cards {gap:9px}
   .card {padding:13px}
   .row {display:block}
+  .band dl {grid-template-columns:repeat(3,minmax(0,1fr))}
   th,td {padding:10px}
 }
 @media screen and (max-width:710px) {
@@ -73,10 +89,12 @@ footer {padding-top:14px;border-top:1px solid var(--line);flex-wrap:wrap}
   tbody th {grid-column:span 2}
   .delta {background:#f7f9fc}
   td:before {display:block;font-size:12px;font-weight:450;color:var(--sub)}
-  td:nth-of-type(1):before {content:var(--first)}
-  td:nth-of-type(2):before {content:var(--total)}
-  td:nth-of-type(3):before {content:var(--tokens)}
-  td:nth-of-type(4):before {content:var(--rate)}
+  .band dl {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .band {padding:12px}
+  td:nth-of-type(1):before {content:var(--col0)}
+  td:nth-of-type(2):before {content:var(--col1)}
+  td:nth-of-type(3):before {content:var(--col2)}
+  td:nth-of-type(4):before {content:var(--col3)}
 }
 @media print {
   @page {margin:12mm}
@@ -96,7 +114,9 @@ footer {padding-top:14px;border-top:1px solid var(--line);flex-wrap:wrap}
   .card p,.range,th,td,p,small {font-size:9pt}
   .scale strong {font-size:12pt}
   .sheet {overflow:visible}
-  .cards,.summary,tr,footer {break-inside:avoid}
+  .cards,.summary,tr,.band,footer {break-inside:avoid}
+  .band {padding:8px}
+  .band dl {grid-template-columns:repeat(4,minmax(0,1fr))}
   .logo,.track {print-color-adjust:exact;-webkit-print-color-adjust:exact}
   h2 {break-after:avoid}
   th,td {padding:4px 7px}
