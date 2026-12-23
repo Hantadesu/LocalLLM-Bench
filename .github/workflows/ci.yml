@@ -2,7 +2,7 @@ name: Benchmark CI
 
 on:
   push:
-    branches: [main, "feature/**"]
+    branches: [main]
     tags: ["v*"]
   pull_request:
     branches: [main]
@@ -41,6 +41,8 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Unit and loopback tests
         run: python -m unittest discover -s tests -v
+      - name: Verify the native CPU counter
+        run: python -c "from llmbench.monitor import _cpu_ticks; total, idle = _cpu_ticks(); assert total > 0 and 0 <= idle <= total"
       - name: Verify the single-file distribution
         run: |
           python tools/build_zipapp.py
