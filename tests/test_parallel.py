@@ -64,6 +64,31 @@ def parallel_server(width, hang=False, reject=False):
 
 
 class ParallelTests(unittest.TestCase):
+    def test_interrupted_or_delayed_reads_without_socket_shutdown(self):
+        # Model a Windows socket wait which is not woken up by shutdown.
+        with (
+            patch("llmbench.transport._POLL_IO", True),
+            patch("llmbench.transport._shutdown"),
+            parallel_server(2, hang=True) as (port, active, _),
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            token = Cancellation()
+            plan = Plan(port=port, runs=2, concurrency=2, warmups=0, timeout=15)
+            future = pool.submit(plan.measure, ["m"], [1], cancel=token)
+            self.assertTrue(active.wait(3))
+            time.sleep(0.25)
+            self.assertFalse(future.done())
+            token.stop()
+            with self.assertRaisesRegex(BenchError, "Stopped"):
+                future.result(timeout=3)
+        with (
+            patch("llmbench.transport._POLL_IO", True),
+            patch("llmbench.transport._shutdown"),
+            parallel_server(1, hang=True) as (port, _, _),
+        ):
+            with self.assertRaisesRegex(BenchError, "timed out"):
+                Plan(port=port, runs=1, warmups=0, timeout=0.25).measure(["m"], [1])
+
     def test_requests_overlap_and_totals_use_real_wall_time(self):
         with parallel_server(3) as (port, _, arrivals):
             result = Plan(port=port, runs=6, warmups=0, concurrency=3).measure(["model"], [1])

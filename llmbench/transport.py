@@ -3,10 +3,12 @@
 import http.client
 import json
 import socket
+import sys
 import threading
 from contextlib import contextmanager
 
 PORTS = {"openai": 1234, "ollama": 11434}
+_POLL_IO = sys.platform == "win32"
 _ROUTES = {
     "openai": ("/v1/models", "/v1/chat/completions", "text/event-stream"),
     "ollama": ("/api/tags", "/api/chat", "application/x-ndjson"),
@@ -92,6 +94,45 @@ def _timeout():
     )
 
 
+class _InterruptibleSocket(socket.socket):
+    """Bound Winsock waits even if shutdown does not wake a pending read.
+
+    Check for cancellation below SocketIO. A timeout escaping to the buffered
+    reader would invalidate the stream, even when a model is simply loading.
+    """
+
+    def __init__(self, connected, cancel, expired):
+        super().__init__(connected.family, connected.type, connected.proto, fileno=connected.detach())
+        self.settimeout(0.1)
+        self.cancel = cancel
+        self.expired = expired
+
+    def _check(self):
+        self.cancel.check()
+        if self.expired.is_set():
+            raise _timeout()
+
+    def recv_into(self, buffer, nbytes=0, flags=0):
+        while True:
+            self._check()
+            try:
+                return super().recv_into(buffer, nbytes, flags)
+            except TimeoutError:
+                continue
+
+    def sendall(self, data, flags=0):
+        pending = memoryview(data)
+        while pending:
+            self._check()
+            try:
+                sent = super().send(pending, flags)
+            except TimeoutError:
+                continue
+            if sent == 0:
+                raise ConnectionError
+            pending = pending[sent:]
+
+
 @contextmanager
 def request(backend, port, timeout, *, payload=None, api_key=None, cancel=None):
     validate(backend, port, timeout, api_key)
@@ -114,6 +155,8 @@ def request(backend, port, timeout, *, payload=None, api_key=None, cancel=None):
 
     try:
         conn.connect()
+        if _POLL_IO:
+            conn.sock = _InterruptibleSocket(conn.sock, cancel, expired)
         with cancel.track(conn.sock):
             # A socket timeout alone allows endless heartbeats or a trickling line.
             timer = threading.Timer(timeout, expire, args=(conn.sock,))
