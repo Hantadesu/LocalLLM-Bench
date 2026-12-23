@@ -1,88 +1,118 @@
 # LocalLLM-Bench
 
-**How long until the first word? How fast does the answer finish?** Compare one or two local chat models with the same prompt and inspect both numbers side by side.
+**Which local model starts answering sooner? Which finishes faster?** Measure one model or compare two under the same workload. Check first-text latency, end-to-end throughput and memory needs without sending results to a leaderboard.
 
-[中文说明](README.zh-CN.md) · [Download ZIP](https://github.com/Hantadesu/LocalLLM-Bench/archive/refs/heads/main.zip) · [Measurement notes](#measurement-notes) · [Privacy](#privacy)
+[中文指南](README.zh-CN.md) · [Download ZIP](https://github.com/Hantadesu/LocalLLM-Bench/archive/refs/heads/main.zip) · [Privacy](#privacy) · [How measurements work](docs/measurements.md) · [Changes](CHANGELOG.md)
 
-Python 3.10+ · Standard library only · Windows, macOS and Linux · MIT
+Python 3.10+ · Standard library · Windows, macOS and Linux · [MIT](LICENSE)
 
-### Example report
+![Synthetic offline report. B starts 85 ms sooner and finishes 900 ms sooner at the same output length.](docs/demo-en.png)
 
-**Synthetic demo** · Three runs per series. These numbers illustrate the report format and say nothing about any particular model or GPU.
+These numbers are built-in examples. The full report includes every measured run.
 
-| Median | First text ↓ | Total time ↓ | Output tokens | End-to-end ↑ |
-| :-- | --: | --: | --: | --: |
-| A | 300 ms | 4.40 s | 128 | 29.09 tok/s |
-| B | 215 ms | 3.50 s | 128 | 36.57 tok/s |
+## Start in a minute
 
-Here B starts answering 85 ms sooner. The HTML report also shows all six runs, so you can check how much they varied.
-
-## Quick start
-
-Download the ZIP and extract it, or clone this repository. Open a terminal in the folder containing `bench.py`. Use `python3` on macOS or Linux if needed.
-
-**Windows:** double-click `Start-Windows.cmd` with Python 3.10+ installed. Choose **1** for an offline demo, **2** to test a local server, or **3** to check memory. Enter **y** at the save prompt to write reports.
+Extract the ZIP, then open a terminal in the folder containing `bench.py`. Use `python3` on macOS and Linux if needed. No package installation, GPU or model is required for the demo.
 
 ```sh
 python bench.py demo --save
 ```
 
-Open `reports/demo-001/report.html` in a browser. The demo uses built-in numbers and never contacts a server. Every save creates a new numbered folder containing a standalone HTML report and a JSON file. Omit `--save` to print results only.
+Open `reports/demo-001/report.html`. The demo makes no network requests and skips hardware detection. Omit `--save` for terminal output only.
 
-### Benchmark a local model
+| Interface | How to start |
+| --- | --- |
+| Desktop | `python bench.py gui`. Requires the optional Tk module. Switch languages in the header. |
+| Interactive terminal | `python bench.py`. On Windows, double-click `Start-Windows.cmd`. |
+| Chinese desktop | `python bench.py gui --lang zh` or double-click `Start-Windows-ZH.cmd`. |
+| Shell or scripts | `python bench.py --help` or `python -m llmbench run --help`. |
 
-1. Load a **chat** model in [LM Studio](https://lmstudio.ai/docs/developer/core/server). Start its local server on the Developer tab. Use a trusted local backend bound to loopback. This version has no API key support.
-2. Run `python bench.py models` to see the current list. It may include unloaded models and embeddings. Pick chat models only.
-3. Choose one number or two numbers in A/B order. Keep the model list stable between listing and testing.
+## Test a model
+
+Use a **trusted local** inference server and a chat model already on your computer. The benchmark only connects to `127.0.0.1`. A local server can still keep logs or forward requests. Check its settings first.
+
+In the desktop app, pick the API and port, click **List models**, choose A and optionally B, then **Run benchmark**. **Reveal IDs** shows names in that window. Starting the benchmark hides them again. **Stop** cancels the client request. Save only when ready.
+
+### LM Studio, llama.cpp and compatible servers
+
+Start the [LM Studio local server](https://lmstudio.ai/docs/developer/core/server) or use another server with `/v1/models` and streaming `/v1/chat/completions`. The default port is `1234`. For llama.cpp, use its configured port on both commands, for example `--port 8080`.
+
+```sh
+python bench.py models
+python bench.py run --models 1 --save
+python bench.py run --models 1 2 --runs 5 --warmups 1 --max-tokens 256 --save --csv
+```
+
+- **Model IDs are hidden by default.** Use `python bench.py models --show-ids` in a private terminal to map numbers to names. Keep the list stable between commands. Each run fetches the current list. Positions start at 1 and may include embedding models or unloaded models.
+- For an authenticated local server, use `--ask-key` on each command. Enter its local key at the hidden terminal prompt. Never paste a key into a command, model name or issue. Keep server authentication enabled.
+- The interactive terminal uses defaults. Choose `2` for an OpenAI-compatible server or `4` for Ollama. Enter `show` at the selection prompt if needed.
+
+### Native Ollama
+
+Use an existing [Ollama](https://docs.ollama.com/api) installation with a downloaded chat model. This mode uses `/api/tags` and streaming `/api/chat` on port `11434`. If you require local-only inference, disable Ollama cloud features in the server configuration.
+
+```sh
+python bench.py models --backend ollama
+python bench.py run --backend ollama --models 1 --workload code --save
+```
+
+The client skips entries with remote metadata and common cloud tags. Check the actual server and model before testing. Model names alone cannot prove where inference runs.
+
+## Choose a fair test
+
+| Setting | Default | Options |
+| --- | --- | --- |
+| `--workload` | `paper` | English explanation, `chinese` for Chinese, or `code` for Python. All use [fixed prompts](llmbench/engine.py) and temperature 0. |
+| `--runs` / `--warmups` | `3` / `1` | 1–50 measured requests and 0–5 discarded requests per model. |
+| `--max-tokens` | `128` | Output cap from 1 to 65,536. Reasoning models may need more. |
+| `--order` | `grouped` | Finish A before B. `alternate` uses AB, BA, AB… to distribute ordering effects. Switching models may trigger reloads. |
+| `--timeout` | `120` seconds for `run` | Positive, up to 3,600 per attempt. `models` defaults to 10 seconds. |
+| `--lang` | `en` | Use `zh` for Chinese menus, messages and reports. |
+
+**First text** is the delay until streamed content contains a non-whitespace character. Separate reasoning fields are excluded. **End-to-end tok/s** divides output tokens by total request time, including the first-text delay. **Decode tok/s** appears only when the server supplies generation timing. Token counts and cache behavior vary across backends.
+
+Look at output length, range and repeated runs together. P95 appears for groups of at least 20 measurements. Missing counts remain unavailable. A missing value in any run suppresses that metric’s median. See [measurement details and limitations](docs/measurements.md).
+
+### Save and compare offline
+
+Each `--save` creates a new numbered folder in `reports/` under the working directory. `report.html` works offline with no scripts. `metrics.json` contains the settings and numeric rows. Add `--csv` to `--save` for a spreadsheet-friendly table. For scripts, `--json` writes an anonymous JSON document to stdout without progress lines.
 
 ```sh
 python bench.py run --models 1 --save
-python bench.py run --models 1 2 --runs 5 --warmups 1 --max-tokens 256 --save
+python bench.py run --models 2 --save
+python bench.py compare run-001 run-002 --save
+python bench.py demo --json
 ```
 
-Use `--port 8080` on both `models` and `run` for a different local port. The client always connects to `127.0.0.1` (default port 1234). Backends need an [OpenAI-compatible](https://lmstudio.ai/docs/developer/openai-compat) model list and streaming chat completions with a final `[DONE]` event.
+Use the actual folder numbers. For two-model reports, specify the series, such as `run-003:B`. Comparison reads current-version local runs with matching API, workload, output cap and warm-up count. It never contacts a server. It cannot verify hardware or model identity. Keep a private note of A and B if needed.
 
-### Estimate memory without loading a model
+## Estimate memory before loading
 
 ```sh
 python bench.py memory
-python bench.py memory --params-b 7 --bits 4 5.5 8 16
+python bench.py memory --params-b 7 --bits 4 5.5 8 16 --no-probe
+python bench.py memory --params-b 7 --bits 4 8 --context 8192 --kv 32 8 128 --budget-gib 8 --reserve-gib 1
 ```
 
-The estimate is **billions of parameters × 10⁹ × effective bits per weight ÷ 8 ÷ 2³⁰** GiB. A 7B model at 4 bits has about 3.26 GiB of weight payload. Budget extra for quantization metadata, KV cache, runtime buffers and the OS. An estimate below total memory does not guarantee a fit.
+The last example assumes 32 layers, 8 KV heads and 128 dimensions per head. At 4 bits per weight the weights need **3.26 GiB**, a full 16-bit KV cache needs **1 GiB**, and the reserve is **1 GiB**. That leaves **2.74 GiB** of the example 8 GiB budget. At 8 bits per weight the estimate exceeds it by **0.52 GiB**. Actual overhead varies. [See the formulas](docs/measurements.md#memory).
 
-Capacity checks are best effort. The tool shows physical RAM, shared memory on Apple Silicon, and individual NVIDIA GPU totals where a system copy of `nvidia-smi` is available. These are total capacities, not free memory. GPU capacities are never added together.
-
-## Measurement notes
-
-- The [engine](llmbench/engine.py) sends a fixed English paper-airplane prompt at temperature 0. Defaults are one discarded warm-up, three measured requests and a 128-token output cap per request. A finishes before B starts.
-- **First text (TTFT)** runs from sending the request to receiving the first non-empty streamed content chunk. Separate reasoning-only chunks do not count as visible output. The client measures arrival time, so buffering can increase this figure.
-- **Total time** ends when the stream signals `[DONE]`. **End-to-end tok/s** divides server-reported completion tokens by total seconds, including first-text latency. This differs from a decoder-only rate. Tokenizers and reasoning-token accounting vary by model.
-- Missing token counts appear as `N/A` in HTML or `null` in JSON. A median needs a valid value for every measured run. If a server explicitly rejects the streaming usage option, the client retries once without it.
-- Compare the same model at different quantizations with consistent context, offload and power settings. Note changes in output lengths. Repeat in reverse order to check for thermal or cache effects. This is a short streaming test, not a quality score.
-
-### Troubleshooting
-
-| Symptom | Check |
-| --- | --- |
-| Cannot reach server | Verify the server is running on the selected IPv4 loopback port. |
-| No visible text | Choose a chat model or raise `--max-tokens` for a reasoning model. |
-| No throughput | The backend needs to return `usage.completion_tokens` while streaming. |
-| Authentication required | This version cannot use authenticated endpoints. Keep any existing security controls in place. |
-| VRAM unavailable | Check that a supported NVIDIA tool is installed. Memory estimates still work. |
+`memory` checks total RAM, unified memory on Apple Silicon and per-device NVIDIA VRAM where a supported system tool is available. These are total capacities. `--no-probe` or an explicit `--budget-gib` skips detection.
 
 ## Privacy
 
-The benchmark has no analytics, update checks, uploads or model downloads. It ignores proxy settings and does not follow redirects. Model IDs appear locally when listing or selecting models and go to the selected local server with the synthetic prompt. The server may keep logs or forward requests according to its own configuration.
+- No telemetry, automatic model downloads, uploads, proxy use or redirects. The client sends the chosen model ID, fixed workload and generation settings to the selected local port. An explicitly requested local key goes only in the authorization header.
+- All export formats use a [field allowlist](llmbench/metrics.py). They omit IDs, credentials, prompt and answer text, paths, hostnames, hardware identifiers and timestamps. Measurements can still reveal performance characteristics.
+- Use an unsynced folder for private reports. Shell history, screen recording, backups and server-side behavior are outside the client’s control. Review files before sharing. [Privacy and security notes](SECURITY.md)
 
-Saved files contain A/B labels, version, demo status, test settings and numbers. They omit model identifiers, prompts, responses, hardware details, paths, timestamps and host names. Reports use inline CSS and no external assets or scripts. Keep the working directory outside synced storage if the reports must stay on one computer. Report files are ignored by Git.
+## Troubleshooting
 
-## Development
+| Symptom | What to check |
+| --- | --- |
+| Server unavailable | Start the local service and verify the backend and IPv4 loopback port. |
+| No visible text | Select a chat model and raise the token cap for reasoning models. |
+| Missing token rate | The server must return completion counts. Some APIs omit these while streaming. |
+| Authentication failed | Use the CLI with `--ask-key` on a trusted OpenAI-compatible server. |
+| Desktop unavailable | Use the terminal menu or a Python build with Tcl/Tk. |
+| Reports cannot be opened | Use ordinary directories under `reports/`. Symbolic links and junctions are rejected. |
 
-```sh
-python -m unittest discover -s tests -v
-```
-
-Tests use synthetic data, loopback HTTP fixtures and mocked platform probes. No model or GPU is required. Hardware and backend compatibility vary. Please keep identifiers, logs, screenshots with local paths, private prompts and model files out of public issues.
-
-[MIT license](LICENSE)
+[Contributing and testing](CONTRIBUTING.md) · [MIT license](LICENSE)

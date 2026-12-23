@@ -1,131 +1,236 @@
-"""Standalone report with positional labels and numeric fields only."""
+"""Standalone HTML. Only fixed labels and validated numbers reach the document."""
 
-from math import isfinite
-from statistics import median
+from importlib.resources import files
 
-# Key, label, decimal places, preferred direction (0 = context only).
-_FIELDS = (
-    ("ttft_ms", "First text (ms)", 2, -1),
-    ("elapsed_ms", "Total (ms)", 2, -1),
-    ("completion_tokens", "Output tokens", 0, 0),
-    ("tokens_per_second", "End-to-end (tok/s)", 2, 1),
+from . import __version__
+from .labels import COLUMNS, name, translator
+from .metrics import (
+    SERVER_METRICS,
+    centers,
+    columns,
+    has_server_metrics,
+    number,
+    p95,
+    reached_cap,
+    relative_change,
 )
 
 _HEAD = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
+<html lang="{}"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LocalLLM-Bench · Inference report</title>
-<style>
-*{box-sizing:border-box}
-body{margin:0;background:#f2f6f7;color:#152e43;font:15px/1.5 system-ui,sans-serif}
-main{width:min(960px,94%);margin:5vh auto}
-header,footer,.meta{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-header{color:#08665f;font-weight:750;border-bottom:1px solid #c9d7dd;padding-bottom:14px}
-header b{font-size:12px;padding:4px 11px;background:#d6eeea;border-radius:20px}
-header b.demo{background:#ffead0;color:#7a400c}
-h1{font-size:clamp(26px,4vw,36px);letter-spacing:-.04em;margin:28px 0 2px}
-h2{font-size:18px;letter-spacing:-.025em;margin:24px 0 8px}
-p,.meta,footer{font-size:13px;color:#465f70;margin:8px 0}
-.meta{justify-content:flex-start;column-gap:22px}
-section{overflow:auto;background:white;border-radius:12px;border:1px solid #d5e0e5}
-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;white-space:nowrap}
-th,td{padding:10px 14px;text-align:right;border-top:1px solid #e5ecee}
-thead th{font-weight:550;font-size:13px;background:#f9fbfc;color:#425c6c;border:0}
-th:first-child{text-align:left}
-tbody th{color:#07675f;font-size:14px}
-.summary td{font-weight:650;font-size:17px}
-.delta td,.delta th{background:#f1faf9;font-size:14px}
-.good{color:#006958}.bad{color:#9e451d}
-footer{padding-top:12px;border-top:1px solid #c9d7dd;margin-top:24px}
-@media print{body{background:white}main{width:100%;margin:0}section{overflow:visible}
-th,td{padding:6px}tr,h2{break-inside:avoid}h2{break-after:avoid}}
-</style></head><body><main><header>LocalLLM-Bench"""
+<title>LocalLLM-Bench · {}</title><style>"""
+_BRAND = """</style></head><body><main><header><div class="brand">
+<span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>LocalLLM-Bench</div>"""
 
 
-def _number(value, integer=False):
-    """Reject bool, strings, special floats, huge values and custom formatters."""
-    if type(value) is int or (not integer and type(value) is float):
-        if 0 <= value <= 10**12 and isfinite(value):
-            return value
-    return None
+def _format(value, digits=2):
+    if value is None:
+        return "N/A"
+    if digits == 0:
+        return f"{value:,.1f}".removesuffix(".0")
+    return f"{value:,.{digits}f}"
 
 
 def _cells(values):
-    parts = []
-    for value, (_, _, decimals, _) in zip(values, _FIELDS):
-        if value is None:
-            text = "N/A"
-        elif not decimals:
-            text = f"{value:,.1f}".removesuffix(".0")
-        else:
-            text = f"{value:,.{decimals}f}"
-        parts.append(f"<td>{text}</td>")
-    return "".join(parts)
+    return "".join(f"<td>{_format(v, d)}</td>" for v, d in zip(values, (2, 2, 0, 2), strict=True))
 
 
-def _change(a, b):
+def _change(a, b, t):
     cells = []
-    for left, right, (_, _, _, direction) in zip(a, b, _FIELDS):
-        if not left or right is None or not isfinite(100 * right / left):
+    for left, right, direction in zip(a, b, (-1, -1, 0, 1), strict=True):
+        change = relative_change(left, right)
+        if change is None:
             cells.append("<td>N/A</td>")
             continue
-        change = right / left - 1
         score = change * direction
         color = "good" if score > 0 else "bad" if score < 0 else ""
         cells.append(f'<td class="{color}">{change:+.1%}</td>')
-    return '<tr class="delta"><th scope="row">B vs A</th>' + "".join(cells) + "</tr>"
+    title = t("B vs A", "B 相对 A")
+    return f'<tr class="delta"><th scope="row">{title}</th>' + "".join(cells) + "</tr>"
 
 
-def _table(title, first, rows, kind):
-    heads = "".join(f'<th scope="col">{label}</th>' for _, label, _, _ in _FIELDS)
+def _table(title, first, rows, kind, lang):
+    heads = "".join(f'<th scope="col">{label}</th>' for label in COLUMNS[lang])
     return (
-        f'<h2 id="{kind}">{title}</h2><section><table aria-labelledby="{kind}" class="{kind}">'
+        f'<h2 id="{kind}">{title}</h2><div class="sheet"><table aria-labelledby="{kind}" class="{kind}">'
         f'<thead><tr><th scope="col">{first}</th>{heads}</tr></thead>'
-        f'<tbody>{"".join(rows)}</tbody></table></section>'
+        f"<tbody>{''.join(rows)}</tbody></table></div>"
     )
 
 
-def render(report: dict) -> str:
-    """Render a trusted report shape without copying any free-form values to HTML."""
+def _difference(index, values, t):
+    if None in values:
+        return t("Missing server counts", "服务未提供完整计数")
+    if len(values) == 1:
+        return t("Median and observed range", "中位数与实测范围")
+    delta = values[1] - values[0]
+    if abs(delta) < 0.005:
+        return t("Same median to two decimals", "中位数保留两位小数时相同")
+    amount = _format(abs(delta))
+    if index == 0:
+        return (
+            t(f"B starts {amount} ms earlier", f"B 提前 {amount} ms 显示正文")
+            if delta < 0
+            else t(f"B starts {amount} ms later", f"B 晚 {amount} ms 显示正文")
+        )
+    if index == 1:
+        return (
+            t(f"B takes {amount} ms less", f"B 少用 {amount} ms")
+            if delta < 0
+            else t(f"B takes {amount} ms longer", f"B 多用 {amount} ms")
+        )
+    return (
+        t(f"B gains {amount} tok/s", f"B 每秒多完成 {amount} token")
+        if delta > 0
+        else t(f"B loses {amount} tok/s", f"B 每秒少完成 {amount} token")
+    )
+
+
+def _cards(medians, samples, t):
+    parts = ['<div class="cards">']
+    for index, title, unit in [
+        (0, t("First text", "首段正文"), "ms"),
+        (1, t("Total time", "总耗时"), "ms"),
+        (3, t("End-to-end", "端到端速度"), "tok/s"),
+    ]:
+        values = [row[index] for row in medians]
+        high = max((v or 0 for v in values), default=0) or 1
+        hint = t("Higher is better", "越高越好") if index == 3 else t("Lower is better", "越低越好")
+        parts.append(f'<section class="card"><div class="row"><h3>{title}</h3><small>{hint}</small></div>')
+        for label, value, sample in zip("AB", values, samples, strict=False):
+            width = (value or 0) / high * 100
+            text = "N/A" if value is None else f"{_format(value)} <em>{unit}</em>"
+            parts.append(
+                f'<div class="scale {label.lower()}"><b>{label}</b>'
+                f'<span class="track" aria-hidden="true"><i style="width:{width:.2f}%"></i></span>'
+                f"<strong>{text}</strong></div>"
+            )
+            if value is not None:
+                low, upper = min(sample[index]), max(sample[index])
+                info = f"{_format(low)} – {_format(upper)}"
+            else:
+                info = "N/A"
+            parts.append(f'<div class="range">{t("Range", "范围")} &nbsp; {info}</div>')
+        parts.append(f"<p>{_difference(index, values, t)}</p></section>")
+    return "".join(parts) + "</div>"
+
+
+def render(report, lang="en"):
+    lang = "zh" if lang == "zh" else "en"
+    t = translator(lang)
     series = report["series"]
-    if not 1 <= len(series) <= 2 or any(not group["runs"] for group in series):
+    if not 1 <= len(series) <= 2 or any(not 1 <= len(group["runs"]) <= 50 for group in series):
         raise ValueError("Expected one or two non-empty series.")
     demo = report.get("demo") is True
-    badge = '<b class="demo">Synthetic demo</b>' if demo else "<b>Local run</b>"
-    parts = [_HEAD, badge, "</header><h1>Inference report</h1>"]
+    title = t("Inference report", "本机推理性能报告")
+    css = files("llmbench").joinpath("report.css").read_text(encoding="utf-8")
+    keys = ("first", "total", "tokens", "rate")
+    labels = "".join(f'--{key}:"{label}";' for key, label in zip(keys, COLUMNS[lang], strict=True))
+    parts = [_HEAD.format(t("en", "zh-CN"), title), css, ":root{" + labels + "}", _BRAND]
     if demo:
-        parts.append("<p>All values are synthetic. No hardware was measured.</p>")
-    parts.append('<div class="meta">')
-    for key, label in (("max_tokens", "Output limit"), ("warmups", "Warm-ups per series")):
-        value = _number(report.get(key), integer=True)
-        if value is not None:
-            parts.append(f"<span>{label} &nbsp;<strong>{value:,}</strong></span>")
-    parts.append("</div>")
+        parts.append(f'<b class="chip demo">{t("Synthetic demo", "模拟数据")}</b>')
+    else:
+        parts.append(f'<b class="chip">{t("Local run", "本机实测")}</b>')
+    parts.append(f"</header><h1>{title}</h1>")
+    if demo:
+        parts.append(
+            t(
+                "<p>All values are synthetic. No hardware was measured.</p>",
+                "<p>以下为模拟数据，未测试任何真实硬件或模型。</p>",
+            )
+        )
+    if report.get("order") == "separate":
+        parts.append(
+            t(
+                "<p>Compared from saved runs. Check that the hardware and backend settings match.</p>",
+                "<p>本次对比来自已保存的结果。请确认硬件和后端配置一致。</p>",
+            )
+        )
+    metadata = [
+        (t("API", "接口"), name("demo" if demo else report.get("backend"), lang)),
+        (t("Workload", "测试任务"), name(report.get("workload"), lang)),
+        (t("Output limit", "输出上限"), _format(number(report.get("max_tokens"), True), 0)),
+        (t("Warm-ups", "每组预热"), _format(number(report.get("warmups"), True), 0)),
+        (
+            t("Measured runs", "正式轮数"),
+            " · ".join(f"{letter} × {len(g['runs'])}" for letter, g in zip("AB", series, strict=False)),
+        ),
+    ]
+    if len(series) > 1:
+        metadata.append((t("Order", "顺序"), name(report.get("order"), lang)))
+    parts.append("<dl>" + "".join(f"<div><dt>{k}</dt><dd>{v}</dd></div>" for k, v in metadata) + "</dl>")
 
-    summary, runs, centers = [], [], []
-    for letter, group in zip("AB", series):
-        rows = []
-        for index, run in enumerate(group["runs"], 1):
-            values = [_number(run.get(key), decimals == 0) for key, _, decimals, _ in _FIELDS]
-            rows.append(values)
-            runs.append(f'<tr><th scope="row">{letter} · {index:02d}</th>{_cells(values)}</tr>')
-        center = [median(col) if None not in col else None for col in zip(*rows)]
-        centers.append(center)
-        summary.append(f'<tr><th scope="row">{letter}</th>{_cells(center)}</tr>')
-    if len(centers) == 2:
-        summary.append(_change(*centers))
-    parts.append(_table("Median results", "Series", summary, "summary"))
-    if len(centers) == 2:
-        parts.append("<p>Changes are relative to A. Lower latency and higher throughput are better.</p>")
-    parts.append(_table("Measured runs", "Run", runs, "runs"))
+    summary, runs, medians, samples, tails = [], [], [], [], []
+    for letter, group in zip("AB", series, strict=False):
+        data = group["runs"]
+        cols = list(columns(data))
+        samples.append(cols)
+        center = centers(data)
+        medians.append(center)
+        label = f'<th class="{letter.lower()}" scope="row">{letter}</th>'
+        summary.append(f"<tr>{label}{_cells(center)}</tr>")
+        if len(data) >= 20:
+            tails.append(f"<tr>{label}{_cells([p95(col) for col in cols])}</tr>")
+        for index, values in enumerate(zip(*cols, strict=True), 1):
+            runs.append(
+                f'<tr><th scope="row" class="{letter.lower()}">{letter} · {index:02d}</th>{_cells(values)}</tr>'
+            )
+    parts.append(_cards(medians, samples, t))
+    if len(medians) == 2:
+        summary.append(_change(medians[0], medians[1], t))
+    parts.append(_table(t("Median results", "中位数对比"), t("Series", "组别"), summary, "summary", lang))
+    if len(medians) == 2:
+        parts.append(
+            t(
+                "<p>Changes are relative to A. Check output lengths before comparing total time.</p>",
+                "<p>变化百分比以 A 为基准。比较总耗时时，请同时核对输出长度。</p>",
+            )
+        )
+    if not demo and reached_cap(report):
+        parts.append(
+            t(
+                "<p>At least one run reached the output cap. Answers may be incomplete.</p>",
+                "<p>至少一轮已达到输出上限，回答可能不完整。</p>",
+            )
+        )
+    if has_server_metrics(series):
+        parts.append(f"<h2>{t('Server measurements · medians', '服务端测量 · 中位数')}</h2><dl>")
+        for letter, group in zip("AB", series, strict=False):
+            prompt, decode = centers(group["runs"], SERVER_METRICS)
+            parts.append(
+                f"<div><dt>{letter} · {t('Prompt tokens', '输入 token 数')}</dt><dd>{_format(prompt, 0)}</dd></div>"
+            )
+            parts.append(
+                f"<div><dt>{letter} · {t('Decode (tok/s)', '解码 (tok/s)')}</dt><dd>{_format(decode)}</dd></div>"
+            )
+        parts.append(
+            t(
+                "</dl><p>Decode speed uses backend generation time. Prompt counts can depend on caching.</p>",
+                "</dl><p>解码速度使用后端报告的生成耗时。缓存可能影响输入 token 计数。</p>",
+            )
+        )
+    if tails:
+        parts.append(_table(t("95th percentile", "第 95 百分位数"), t("Series", "组别"), tails, "p95", lang))
+        parts.append(
+            t(
+                "<p>Nearest rank, shown for series with at least 20 runs.</p>",
+                "<p>使用最近秩法，仅显示至少有 20 轮的组别。</p>",
+            )
+        )
+    parts.append(_table(t("Measured runs", "逐轮结果"), t("Run", "轮次"), runs, "runs", lang))
     parts.append(
-        "<p>First text (TTFT) measures the delay until the first non-empty text chunk. "
-        "Throughput uses server-reported output tokens divided by total time, including TTFT. "
-        "Warm-ups are excluded.</p>"
-        "<p>N/A marks unavailable values or an undefined comparison. Medians require a value "
-        "for every measured run.</p>"
-        "<footer><strong>LocalLLM-Bench</strong><span>Offline report · Model names omitted</span>"
-        "</footer></main></body></html>"
+        t(
+            '<div class="notes"><p>First text (TTFT) measures the delay until the first non-whitespace content. '
+            "End-to-end rate divides server-reported output tokens by total time, including TTFT. Warm-ups are excluded.</p>"
+            "<p>N/A marks unavailable values or an undefined comparison. Medians require a value for every run.</p></div>",
+            '<div class="notes"><p>首段正文延迟（TTFT）计时至首段含非空白字符的正文。端到端速度为服务返回的输出 token 数除以总耗时，'
+            "包含首段等待时间。预热轮不参与统计。</p><p>N/A 表示数据缺失或无法比较。任一轮缺少某项数值时，不计算该项中位数。</p></div>",
+        )
+    )
+    footer = t("Offline report · Model names omitted", "离线报告 · 不含模型名")
+    parts.append(
+        f"<footer><strong>LocalLLM-Bench {__version__}</strong><span>{footer}</span></footer></main></body></html>"
     )
     return "".join(parts)

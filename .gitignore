@@ -24,3 +24,37 @@ models/
 *.onnx
 *.key
 *.pem
+
+# Standalone report files moved outside reports/
+report.html
+metrics.json
+metrics.csv
+# Local credentials, configurations, datasets and checkpoints
+.netrc
+*.local.toml
+*.local.yaml
+*.local.yml
+*.p12
+*.pfx
+*.ckpt
+*.pth
+*.ggml
+*.pkl
+*.sqlite
+*.sqlite3
+*.db
+data/
+weights/
+checkpoints/
+# Build and test products
+build/
+dist/
+*.egg-info/
+*.whl
+*.pyz
+*.zip
+.venv*/
+.coverage.*
+htmlcov/
+.ruff_cache/
+.mypy_cache/
