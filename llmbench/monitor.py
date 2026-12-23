@@ -164,16 +164,23 @@ def snapshot():
     return Snapshot(time.perf_counter(), ticks, energy, gpu)
 
 
+def _tick_delta(left, right):
+    if left.ticks and right.ticks:
+        total = right.ticks[0] - left.ticks[0]
+        idle = right.ticks[1] - left.ticks[1]
+        if 0 <= idle <= total:
+            return total, idle
+    return None
+
+
 def _interval(left, right):
     dt = right.at - left.at
     result = {}
     if dt <= 0:
         return result
-    if left.ticks and right.ticks:
-        total = right.ticks[0] - left.ticks[0]
-        idle = right.ticks[1] - left.ticks[1]
-        if total > 0 and 0 <= idle <= total:
-            result["cpu_pct"] = 100 * (1 - idle / total)
+    ticks = _tick_delta(left, right)
+    if ticks and ticks[0]:
+        result["cpu_pct"] = 100 * (1 - ticks[1] / ticks[0])
     if left.energy and right.energy and len(left.energy) == len(right.energy):
         delta = 0
         for (start, cap), (end, new_cap) in zip(left.energy, right.energy, strict=True):
@@ -198,15 +205,26 @@ def summarize(points, start, end):
         return out
     sums = {}
     keys = None
+    total_ticks = idle_ticks = 0.0
+    complete_ticks = True
     for left, right in pairwise(points):
         lo, hi = max(start, left.at), min(end, right.at)
         if hi <= lo:
             continue
+        # A final sample can arrive within the same OS clock tick as the
+        # preceding reading. Zero elapsed ticks contribute no work or time.
+        ticks = _tick_delta(left, right)
+        if ticks is None:
+            complete_ticks = False
+        else:
+            fraction = (hi - lo) / (right.at - left.at)
+            total_ticks += ticks[0] * fraction
+            idle_ticks += ticks[1] * fraction
         values = _interval(left, right)
+        values.pop("cpu_pct", None)
         keys = set(values) if keys is None else keys.intersection(values)
         for key in keys:
             if key == "vram_peak_mib":
-                sums[key] = max(sums.get(key, 0), values[key])
                 continue
             value = values[key]
             if key in left.gpu:
@@ -214,9 +232,11 @@ def summarize(points, start, end):
                 part = ((lo - left.at) + (hi - left.at)) / (2 * (right.at - left.at))
                 value = left.gpu[key] * (1 - part) + right.gpu[key] * part
             sums[key] = sums.get(key, 0) + value * (hi - lo)
+    if complete_ticks and total_ticks:
+        out["cpu_pct"] = round(100 * (1 - idle_ticks / total_ticks), 6)
+    if not count:
+        return out  # Idle readings cannot establish active GPU use or power.
     for key in keys or ():
-        if not count and key != "cpu_pct":
-            continue  # Idle readings cannot establish active GPU use or power.
         if key == "vram_peak_mib":
             value = max(p.gpu[key] for p in points if start <= p.at <= end)
         else:

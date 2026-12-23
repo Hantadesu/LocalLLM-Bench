@@ -210,6 +210,18 @@ class SamplingTests(unittest.TestCase):
         self.assertEqual(summarize(points, -2, 3), {"samples": 3})
         self.assertEqual(summarize(points, 3, 1), {"samples": 0})
 
+    def test_measurement_ending_between_cpu_tick_updates(self):
+        points = [
+            Snapshot(0, (0, 0), None, {}),
+            Snapshot(0.5, (50, 10), None, {}),
+            Snapshot(1, (100, 25), None, {}),
+            Snapshot(1.001, (100, 25), None, {}),
+        ]
+        self.assertEqual(summarize(points, 0, 1.0005)["cpu_pct"], 75)
+        self.assertNotIn("cpu_pct", summarize(points, 1, 1.001))
+        points[1] = Snapshot(0.5, None, None, {})
+        self.assertNotIn("cpu_pct", summarize(points, 0, 1.0005))
+
     def test_no_interpolation_through_unavailable_counters(self):
         points = [
             Snapshot(0, (40, 20), ((10, 20),), {"gpu_watts": 25}),
