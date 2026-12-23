@@ -1,0 +1,26 @@
+# Local runs and developer environments
+reports/
+*.local.json
+*.log
+*.jsonl
+.env
+.env.*
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+# Model weights, credentials and local data
+models/
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.onnx
+*.key
+*.pem
