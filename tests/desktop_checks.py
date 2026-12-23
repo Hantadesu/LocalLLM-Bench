@@ -9,7 +9,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from llmbench.desktop import App
+from llmbench.desktop import FONT_HELP, App
+from llmbench.workloads import WORKLOADS
 from tests.fixtures import DONE, TEXT, event, serve, trickle
 
 LIST = b'{"data":[{"id":"private-left"},{"id":"private-right"}]}'
@@ -25,7 +26,8 @@ class DesktopTests(unittest.TestCase):
         self.root = tk.Tk()
         self.root.withdraw()
         self.addCleanup(self.root.destroy)
-        self.app = App(self.root, "zh")
+        with patch("llmbench.desktop._can_display_chinese", return_value=True):
+            self.app = App(self.root, "zh")
         self.errors = []
         self.root.report_callback_exception = lambda *args: self.errors.append(args[0].__name__)
 
@@ -134,3 +136,119 @@ class DesktopTests(unittest.TestCase):
         app._start(lambda _: {"unified": True, "ram_gib": 16, "vram_gib": []}, 1)
         self.finish()
         self.assertIn("16.00 GiB", app.status["text"])
+
+    def test_language_switch_preserves_plan_and_masks_private_ids(self):
+        app = self.app
+        app.ids = ["private-one", "private-two", "private-three"]
+        app._choices()
+        app.a.current(1)
+        app.b.current(1)
+        app.workload.current(WORKLOADS.index("long"))
+        app.order.current(1)
+        app.reveal.set(True)
+        app._choices()
+        dialog = app._advanced()
+        app.fields["input_tokens"].set("8192")
+        app.fields["extra"].set("3")
+        app.options["monitor"].set(True)
+        dialog.destroy()
+        app._switch()
+        self.assertEqual(app.a.get(), "2")
+        self.assertEqual(app.b.get(), "1")
+        self.assertFalse(app.reveal.get())
+        self.assertEqual(app.order.current(), 1)
+        self.assertEqual(app.workload.current(), WORKLOADS.index("long"))
+        app._navigate("memory")
+        app._navigate("run")
+        self.assertEqual(app.order.current(), 1)
+        self.assertEqual(app.fields["input_tokens"].get(), "8192")
+        self.assertEqual(app.fields["extra"].get(), "3")
+        self.assertTrue(app.options["monitor"].get())
+        app.port.set("5678")
+        self.assertFalse(app.ids)
+        self.assertFalse(app.fields["extra"].get())
+
+    def test_unavailable_chinese_glyphs_keep_ui_readable(self):
+        with patch("llmbench.desktop._can_display_chinese", return_value=False):
+            fallback = App(self.root, "zh")
+        self.assertEqual(fallback.lang, "en")
+        self.assertEqual(fallback.status["text"], FONT_HELP)
+        fallback._switch()
+        self.assertEqual(fallback.lang, "en")
+
+    def test_three_models_concurrency_monitor_and_history_dialog(self):
+        app = self.app
+        listing = json.dumps({"data": [{"id": f"private-{i}"} for i in range(3)]}).encode()
+        response = (
+            TEXT
+            + event(choices=[{"finish_reason": "length"}])
+            + event(
+                usage={
+                    "completion_tokens": 12,
+                    "prompt_tokens": 520,
+                    "prompt_tokens_details": {"cached_tokens": 519},
+                }
+            )
+            + DONE
+        )
+        with serve((200, listing), (200, response)) as (port, requests):
+            app.port.set(port)
+            app._list()
+            self.finish()
+            app.b.current(2)
+            app.fields["extra"].set("3")
+            app.fields["concurrency"].set("2")
+            app.fields["input_tokens"].set("512")
+            app.options["no_cache_prompt"].set(True)
+            app.options["monitor"].set(True)
+            app.workload.current(WORKLOADS.index("long"))
+            app._run()
+            self.finish()
+        self.assertEqual(len(requests), 13)
+        self.assertTrue(all(x[1]["cache_prompt"] is False for x in requests[1:]))
+        self.assertEqual(app.data["concurrency"], 2)
+        self.assertEqual(len(app.data["series"]), 3)
+        self.assertIn("cache_ignored", app.data["warnings"])
+        self.assertIn("截断", app.status["text"])
+        dlg, text = app._details()
+        content = text.get("1.0", "end")
+        self.assertIn("截断 3/3", content)
+        self.assertIn("520", content)
+        self.assertIn("519", content)
+        self.assertNotIn("private-", content)
+        dlg.destroy()
+        app._save()
+        app._navigate("compare")
+        dlg, listing = app._browse()
+        self.assertEqual(listing.size(), 3)
+        dlg.destroy()
+        for key, label in (("left", "A"), ("right", "B"), ("later", "C")):
+            app.fields[key].set("run-001:" + label)
+        app._compare(True)
+        self.assertEqual(app.data["order"], "history")
+        app._save()
+        page = Path("reports/history-001/report.html").read_text(encoding="utf-8")
+        self.assertIn("<polyline", page)
+        self.assertNotIn("private-", page)
+        self.assertFalse(self.errors)
+
+    def test_private_file_must_be_chosen_for_each_run(self):
+        app = self.app
+        path = Path("hidden-file")
+        path.write_text("hidden-content", encoding="utf-8")
+        app.workload.current(WORKLOADS.index("custom"))
+        with (
+            serve((200, LIST), (200, REPLY)) as (port, requests),
+            patch("llmbench.desktop.filedialog.askopenfilename", side_effect=[str(path), ""]) as dialog,
+        ):
+            app.port.set(port)
+            app._list()
+            self.finish()
+            app._run()
+            self.finish()
+            app._run()
+            self.assertIsNone(app.cancel)
+            self.assertEqual(dialog.call_count, 2)
+            self.assertEqual(len(requests), 5)
+        self.assertEqual(requests[1][1]["messages"][0]["content"], "hidden-content")
+        self.assertNotIn("hidden-", str(app.data) + app.status["text"])

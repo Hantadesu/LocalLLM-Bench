@@ -1,4 +1,4 @@
-"""Opt-in, local-only exports and comparison of two saved measurements."""
+"""Opt-in anonymous exports and offline comparisons of local measurements."""
 
 import csv
 import io
@@ -10,7 +10,18 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import __version__, report
-from .metrics import METRICS, SERVER_METRICS, clean_report, has_server_metrics
+from .metrics import (
+    CACHE_METRICS,
+    LETTERS,
+    METRICS,
+    ORDERS,
+    POWER,
+    RATES,
+    SENSORS,
+    SERVER_METRICS,
+    centers,
+    clean_report,
+)
 from .transport import BenchError
 
 _ROOT = Path("reports")
@@ -56,14 +67,51 @@ def _directory(path, parent=None):
 def _csv(data):
     stream = io.StringIO(newline="")
     writer = csv.writer(stream)
-    keys = METRICS + SERVER_METRICS if has_server_metrics(data["series"]) else METRICS
-    # Keep demo provenance and test settings even if the table is copied alone.
-    settings = ("demo", "version", "backend", "workload", "order", "warmups", "max_tokens")
-    writer.writerow(["series", "run", *keys, *settings])
+    keys = METRICS + SERVER_METRICS + CACHE_METRICS + ("finish_reason", "model_check", "hit_output_cap")
+    settings = (
+        "demo",
+        "version",
+        "backend",
+        "workload",
+        "order",
+        "warmups",
+        "max_tokens",
+        "concurrency",
+        "input_tokens",
+        "num_ctx",
+        "no_cache_prompt",
+    )
+    totals = ("measured_seconds", *RATES, "samples", *SENSORS, *POWER)
+    group_fields = ("strict_model", "sample_interval", "cache_state", "source_order", "legacy")
+    measured = ("requests", "elapsed_ms", "samples", *SENSORS)
+    writer.writerow(
+        [
+            "series",
+            "run",
+            *keys,
+            *settings,
+            *group_fields,
+            "wave",
+            *("wave_" + k for k in measured),
+            *("series_" + k for k in totals),
+        ]
+    )
     for group in data["series"]:
+        summary = group.get("aggregate", {})
         for n, row in enumerate(group["runs"], 1):
+            index = (n - 1) // data.get("concurrency", 1)
+            window = group["windows"][index] if "windows" in group else {}
             writer.writerow(
-                [group["label"], n, *(row.get(key) for key in keys), *(data[key] for key in settings)]
+                [
+                    group["label"],
+                    n,
+                    *(row.get(key) for key in keys),
+                    *(data.get(key) for key in settings),
+                    *(group.get(key) for key in group_fields),
+                    index + 1,
+                    *(window.get(key) for key in measured),
+                    *(summary.get(key) for key in totals),
+                ]
             )
     return stream.getvalue()
 
@@ -93,7 +141,7 @@ def save_report(data, lang="en", *, include_csv=False):
     if include_csv:
         files.append(("metrics.csv", _csv(data)))
     files.append(("metrics.json", json.dumps(data, allow_nan=False, indent=2) + "\n"))
-    stem = "demo" if data["demo"] else "compare" if data["order"] == "separate" else "run"
+    stem = "demo" if data["demo"] else {"separate": "compare", "history": "history"}.get(data["order"], "run")
     # Path.mkdir(exist_ok=True) would follow an existing link to check its target.
     with suppress(FileExistsError):
         os.mkdir(_ROOT, mode=0o700)
@@ -131,45 +179,108 @@ def _read(directory):
     return json.loads(raw.decode("utf-8"))
 
 
+def _load_run(folder):
+    try:
+        raw = _read(_ROOT / folder)
+        if (
+            type(raw) is not dict
+            or raw.get("version") not in (__version__, "0.2.0")
+            or raw.get("demo") is not False
+            or not {"backend", "workload", "order"} <= raw.keys()
+            or raw["order"] not in ORDERS
+        ):
+            raise ValueError
+        data = clean_report(raw)
+        if raw["version"] == "0.2.0":
+            for group in data["series"]:
+                group["legacy"] = True
+        return data
+    except (OSError, ValueError, RecursionError, OverflowError):
+        raise BenchError("Cannot read a compatible local run.", "无法读取兼容的本机实测报告。") from None
+
+
 def _load(reference):
-    match = re.fullmatch(r"(run-[0-9]{3,5})(?::([AB]))?", reference)
+    match = re.fullmatch(r"(run-[0-9]{3,5})(?::([A-H]))?", reference)
     if not match:
         raise BenchError(
             "Use a report number such as run-001 or run-002:B.", "请使用报告编号，例如 run-001 或 run-002:B。"
         )
-    try:
-        raw = _read(_ROOT / match[1])
-        if (
-            type(raw) is not dict
-            or raw.get("version") != __version__
-            or raw.get("demo") is not False
-            or not {"backend", "workload", "order"} <= raw.keys()
-            or raw["order"] == "separate"
-        ):
-            raise ValueError
-        data = clean_report(raw)
-    except (OSError, ValueError, RecursionError, OverflowError):
-        raise BenchError(
-            "Cannot read a compatible local run from this version.", "无法读取由当前版本保存的本机实测报告。"
-        ) from None
-    if (len(data["series"]) == 2 and not match[2]) or (len(data["series"]) == 1 and match[2] == "B"):
+    data = _load_run(match[1])
+    index = LETTERS.index(match[2] or "A")
+    if (len(data["series"]) > 1 and not match[2]) or index >= len(data["series"]):
         raise BenchError(
             "Choose an existing series, e.g. run-001:A or run-001:B.",
             "请指定存在的系列，例如 run-001:A 或 run-001:B。",
         )
-    group = data["series"][int(match[2] == "B")]
+    group = data["series"][index]
     return data, group, (match[1], group["label"])
 
 
-def compare(left, right):
-    """Read only fixed local report names. Never export source paths or IDs."""
-    a, first, source_a = _load(left)
-    b, second, source_b = _load(right)
-    if source_a == source_b:
-        raise BenchError("Choose two different measurements.", "请选择两组不同的实测结果。")
-    if any(a[k] != b[k] for k in ("backend", "workload", "max_tokens", "warmups")):
+def recent_runs(limit=20):
+    """Private, explicitly requested local catalogue. Never scan outside reports."""
+    try:
+        _ROOT.lstat()
+    except FileNotFoundError:
+        return []
+    with _directory(_ROOT) as folder:
+        names = [
+            name
+            for name in os.listdir(_ROOT if folder is None else folder)
+            if re.fullmatch(r"run-[0-9]{3,5}", name)
+        ]
+    entries = []
+    for name in sorted(names, key=lambda x: int(x[4:]), reverse=True)[:limit]:
+        try:
+            data = _load_run(name)
+        except BenchError:
+            continue
+        for group in data["series"]:
+            entries.append(
+                {
+                    "reference": name + ":" + group["label"],
+                    "backend": data["backend"],
+                    "workload": data["workload"],
+                    "max_tokens": data["max_tokens"],
+                    "warmups": data["warmups"],
+                    "concurrency": data["concurrency"],
+                    "count": len(group["runs"]),
+                    "medians": dict(zip(METRICS, centers(group["runs"]), strict=True)),
+                }
+            )
+    return entries
+
+
+def history(references, *, same_prompt=False, trend=True):
+    """Combine compatible runs in the caller's order. No paths or identities retained."""
+    if not 2 <= len(references) <= len(LETTERS):
+        raise BenchError("Select 2–8 saved series.", "请选择 2 到 8 组已保存的实测结果。")
+    loaded = [_load(ref) for ref in references]
+    data = loaded[0][0]
+    if len({source for _, _, source in loaded}) != len(loaded):
+        raise BenchError("Choose different measurements.", "请选择不同的实测结果。")
+    keys = (
+        "backend",
+        "workload",
+        "max_tokens",
+        "warmups",
+        "concurrency",
+        "input_tokens",
+        "num_ctx",
+        "no_cache_prompt",
+    )
+    if any(d[k] != data[k] for d, _, _ in loaded for k in keys):
         raise BenchError(
-            "Use the same API, workload, output cap and warm-up count.",
-            "两份报告的接口、任务、输出上限和预热次数须一致。",
+            "Match API, workload, limits, warm-ups, concurrency, context and cache settings.",
+            "接口、任务、输出上限、预热、并发、上下文及缓存设置须一致。",
         )
-    return clean_report(dict(a, series=[first, second], order="separate"))
+    if data["workload"] == "custom" and len({src[0] for _, _, src in loaded}) > 1 and not same_prompt:
+        raise BenchError(
+            "Private prompts are not stored. Use --same-prompt only after checking they match.",
+            "未存储私有提示词。仅在核对一致后，使用 --same-prompt 或勾选确认选项。",
+        )
+    groups = [dict(group, source_order=d["order"]) for d, group, _ in loaded]
+    return clean_report(dict(data, series=groups, order="history" if trend else "separate"))
+
+
+def compare(left, right, *, same_prompt=False):
+    return history([left, right], same_prompt=same_prompt, trend=False)
