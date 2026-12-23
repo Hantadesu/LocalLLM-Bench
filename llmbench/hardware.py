@@ -55,8 +55,8 @@ def estimates(params_b, bits, *, budget=None, cache=0, reserve=0):
     return rows
 
 
-def _query(executable: str, *args: str) -> list[int]:
-    """Run a system tool with a minimal environment, accepting only positive integers."""
+def _system_lines(executable: str, *args: str, timeout=3) -> list[bytes]:
+    """Run a fixed system tool in its own directory with a minimal environment."""
     if not os.path.isabs(executable):
         return []
     directory = os.path.dirname(executable)
@@ -68,16 +68,22 @@ def _query(executable: str, *args: str) -> list[int]:
             [executable, *args],
             cwd=directory,
             env=env,
-            timeout=3,
+            timeout=timeout,
             check=True,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.SubprocessError):
         return []
+    return result.stdout.splitlines()
+
+
+def _query(executable: str, *args: str) -> list[int]:
+    """Accept only positive integer capacities."""
     values = []
-    for line in result.stdout.splitlines():
+    for line in _system_lines(executable, *args):
         number = line.strip()
         if number.isdigit() and len(number) <= 20 and int(number) > 0:
             values.append(int(number))
@@ -114,12 +120,15 @@ def _windows() -> tuple[int, list[str]]:
     return total, []
 
 
+LINUX_NVIDIA = ("/usr/bin/nvidia-smi", "/usr/lib/wsl/lib/nvidia-smi")
+
+
 def detect() -> dict:
     """Best-effort total capacities, with each NVIDIA GPU reported separately."""
     total, unified = 0, False
     tools: list[str] = []
     if sys.platform == "linux":
-        tools = ["/usr/bin/nvidia-smi", "/usr/lib/wsl/lib/nvidia-smi"]
+        tools = list(LINUX_NVIDIA)
         try:
             pages = os.sysconf("SC_PHYS_PAGES")
             page_size = os.sysconf("SC_PAGE_SIZE")

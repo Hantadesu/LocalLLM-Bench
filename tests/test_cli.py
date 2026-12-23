@@ -61,7 +61,11 @@ class LauncherTests(unittest.TestCase):
         for series in data["series"]:
             self.assertEqual(len(series["runs"]), 2)
             for run in series["runs"]:
-                self.assertEqual(set(run), set(bench.METRICS))
+                self.assertEqual(
+                    set(run), set(bench.METRICS) | {"finish_reason", "model_check", "hit_output_cap"}
+                )
+                self.assertIs(run["hit_output_cap"], False)
+                self.assertEqual((run["finish_reason"], run["model_check"]), ("unknown", "unknown"))
                 self.assertEqual(run["completion_tokens"], 10)
 
     def test_missing_usage(self):

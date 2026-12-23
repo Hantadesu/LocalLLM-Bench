@@ -38,13 +38,13 @@ class Cancellation:
     def __init__(self):
         self._lock = threading.Lock()
         self._stopped = False
-        self._socket = None
+        self._sockets = set()
 
     def stop(self):
         with self._lock:
             self._stopped = True
-            if self._socket is not None:
-                _shutdown(self._socket)
+            for sock in self._sockets:
+                _shutdown(sock)
 
     def check(self):
         if self._stopped:
@@ -54,12 +54,12 @@ class Cancellation:
     def track(self, sock):
         with self._lock:
             self.check()
-            self._socket = sock
+            self._sockets.add(sock)
         try:
             yield
         finally:
             with self._lock:
-                self._socket = None
+                self._sockets.discard(sock)
                 self.check()
 
 

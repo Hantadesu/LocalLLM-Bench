@@ -37,6 +37,8 @@ class EngineTests(unittest.TestCase):
                 "elapsed_ms": 2000.0,
                 "completion_tokens": 40,
                 "tokens_per_second": 20.0,
+                "finish_reason": "length",
+                "model_check": "unknown",
             },
         )
         path, body, headers = requests[0]

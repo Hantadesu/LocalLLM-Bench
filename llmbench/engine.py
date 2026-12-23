@@ -6,18 +6,9 @@ import time
 from typing import TypeGuard
 
 from .transport import BenchError, Cancellation, check_status, request
+from .workloads import PROMPTS as PROMPTS
+from .workloads import prompt_text, validate_options
 
-PROMPTS = {
-    "paper": (
-        "Explain how a paper airplane flies in about 200 words. Use plain English "
-        "and include one experiment a reader can try at home."
-    ),
-    "chinese": "请用约两百个汉字向中学生解释纸飞机为什么能飞，并给出一个在家就能做的小实验。",
-    "code": (
-        "Write a Python function that merges two sorted lists of integers in linear time. "
-        "Include three short tests and explain its space complexity."
-    ),
-}
 _LIMIT = 1024 * 1024
 _STREAM_LIMIT = 64 * _LIMIT
 
@@ -161,33 +152,65 @@ def _content(chunk, ollama):
     return content
 
 
-def _measure(response, start, ollama=False):
+def _cache_count(value):
+    return value if type(value) is int and 0 <= value < 2**31 else None
+
+
+def _measure(response, start, ollama=False, expected_model=None, strict_model=False):
     first = tokens = prompt_tokens = decode_rate = None
+    finish = cached = evaluated = None
+    model_seen = mismatch = False
     for chunk, now in _events(response, ollama):
         if chunk is None and not ollama:
             break
         if not isinstance(chunk, dict) or chunk.get("error") is not None:
             raise BenchError("Local server reported a streaming error.", "本机服务返回了流式错误。")
         content = _content(chunk, ollama)
+        if expected_model is not None and _model_id(chunk.get("model")):
+            model_seen = True
+            mismatch |= chunk["model"] != expected_model
         if first is None and content and content.strip():
             first = now
         if ollama:
             if chunk.get("done") is True:
                 if chunk.get("done_reason") not in (None, "stop", "length"):
                     raise _invalid()
+                finish = chunk.get("done_reason")
                 tokens = _count(chunk.get("eval_count"))
                 prompt_tokens = _count(chunk.get("prompt_eval_count"))
                 decode_rate = _decode_rate(tokens, chunk.get("eval_duration"), 10**9)
                 break
         else:
+            if chunk.get("choices"):
+                # The usage-only final event often arrives after the stop reason.
+                reason = chunk["choices"][0].get("finish_reason")
+                if reason is not None:
+                    if finish and finish != reason:
+                        raise _invalid()
+                    finish = reason
             usage = chunk.get("usage")
             if isinstance(usage, dict):
-                tokens = _count(usage.get("completion_tokens"))
-                prompt_tokens = _count(usage.get("prompt_tokens"))
+                if "completion_tokens" in usage:
+                    tokens = _count(usage["completion_tokens"])
+                if "prompt_tokens" in usage:
+                    prompt_tokens = _count(usage["prompt_tokens"])
+                details = usage.get("prompt_tokens_details")
+                if isinstance(details, dict) and "cached_tokens" in details:
+                    cached = _cache_count(details["cached_tokens"])
             timings = chunk.get("timings")
             if isinstance(timings, dict):
-                decode_rate = _decode_rate(timings.get("predicted_n"), timings.get("predicted_ms"), 1000)
+                if "predicted_n" in timings:
+                    decode_rate = _decode_rate(timings["predicted_n"], timings.get("predicted_ms"), 1000)
+                if cached is None:
+                    cached = _cache_count(timings.get("cache_n"))
+                if "prompt_n" in timings:
+                    evaluated = _cache_count(timings["prompt_n"])
 
+    if strict_model and (not model_seen or mismatch):
+        raise BenchError(
+            "The server did not confirm the exact requested model ID. Check aliases.",
+            "后端没有确认完全一致的模型 ID，请核对别名。",
+        )
     if first is None:
         raise BenchError(
             "No visible text received. Try a larger token limit or a chat model.",
@@ -199,7 +222,13 @@ def _measure(response, start, ollama=False):
         "elapsed_ms": elapsed * 1000,
         "completion_tokens": tokens,
         "tokens_per_second": tokens / elapsed if tokens and elapsed > 0 else None,
+        "finish_reason": finish or "unknown",
+        "model_check": "different" if mismatch else "match" if model_seen else "unknown",
     }
+    if cached is not None and (prompt_tokens is None or cached <= prompt_tokens):
+        result["cached_tokens"] = cached
+    if evaluated is not None:
+        result["evaluated_prompt_tokens"] = evaluated
     if prompt_tokens is not None:
         result["prompt_tokens"] = prompt_tokens
     if decode_rate is not None:
@@ -207,13 +236,12 @@ def _measure(response, start, ollama=False):
     return result
 
 
-def validate_generation(max_tokens, workload):
+def validate_generation(max_tokens, workload, input_tokens=None, custom_prompt=None):
     if type(max_tokens) is not int or not 1 <= max_tokens <= 65536:
         raise BenchError(
             "Token limit must be an integer from 1 to 65536.", "输出上限须为 1 到 65536 的整数。"
         )
-    if type(workload) is not str or workload not in PROMPTS:
-        raise BenchError("Choose a built-in workload.", "请选择内置测试任务。")
+    return prompt_text(workload, input_tokens, custom_prompt)
 
 
 def run_once(
@@ -224,23 +252,33 @@ def run_once(
     *,
     backend: str = "openai",
     workload: str = "paper",
+    input_tokens: int | None = None,
+    custom_prompt: str | None = None,
+    no_cache_prompt: bool = False,
+    num_ctx: int | None = None,
+    strict_model: bool = False,
     api_key: str | None = None,
     cancel: Cancellation | None = None,
 ) -> dict:
     """Time one successful request, including connection setup and first-text delay."""
     if not _model_id(model) or _cloud_model(model):
         raise BenchError("Choose a valid local model.", "请选择有效的本机模型。")
-    validate_generation(max_tokens, workload)
+    prompt = validate_generation(max_tokens, workload, input_tokens, custom_prompt)
+    validate_options(backend, no_cache_prompt, num_ctx)
     ollama = backend == "ollama"
     payload = {
         "model": model,
-        "messages": [{"role": "user", "content": PROMPTS[workload]}],
+        "messages": [{"role": "user", "content": prompt}],
         "stream": True,
     }
     if ollama:
         payload["options"] = {"temperature": 0, "num_predict": max_tokens}
+        if num_ctx is not None:
+            payload["options"]["num_ctx"] = num_ctx
     else:
         payload.update(temperature=0, max_tokens=max_tokens, stream_options={"include_usage": True})
+        if no_cache_prompt:
+            payload["cache_prompt"] = False
 
     while True:
         start = time.perf_counter()
@@ -251,4 +289,4 @@ def run_once(
                     del payload["stream_options"]
                     continue
             check_status(response)
-            return _measure(response, start, ollama)
+            return _measure(response, start, ollama, model, strict_model)

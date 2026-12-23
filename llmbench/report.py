@@ -2,16 +2,17 @@
 
 from importlib.resources import files
 
-from . import __version__
+from . import __version__, insights
 from .labels import COLUMNS, name, translator
 from .metrics import (
+    CACHE_METRICS,
+    LETTERS,
     SERVER_METRICS,
     centers,
     columns,
     has_server_metrics,
     number,
     p95,
-    reached_cap,
     relative_change,
 )
 
@@ -37,7 +38,7 @@ def _cells(values):
     return "".join(f"<td>{_format(v, d)}</td>" for v, d in zip(values, (2, 2, 0, 2), strict=True))
 
 
-def _change(a, b, t):
+def _change(a, b, t, letter="B"):
     cells = []
     for left, right, direction in zip(a, b, (-1, -1, 0, 1), strict=True):
         change = relative_change(left, right)
@@ -47,14 +48,16 @@ def _change(a, b, t):
         score = change * direction
         color = "good" if score > 0 else "bad" if score < 0 else ""
         cells.append(f'<td class="{color}">{change:+.1%}</td>')
-    title = t("B vs A", "B 相对 A")
+    title = t(f"{letter} vs A", f"{letter} 相对 A")
     return f'<tr class="delta"><th scope="row">{title}</th>' + "".join(cells) + "</tr>"
 
 
-def _table(title, first, rows, kind, lang):
-    heads = "".join(f'<th scope="col">{label}</th>' for label in COLUMNS[lang])
+def _table(title, first, rows, kind, lang, headings=None):
+    headers = headings or COLUMNS[lang]
+    heads = "".join(f'<th scope="col">{label}</th>' for label in headers)
+    labels = "".join(f"--col{i}:'{label}';" for i, label in enumerate(headers))
     return (
-        f'<h2 id="{kind}">{title}</h2><div class="sheet"><table aria-labelledby="{kind}" class="{kind}">'
+        f'<h2 id="{kind}">{title}</h2><div class="sheet" style="{labels}"><table aria-labelledby="{kind}" class="{kind}">'
         f'<thead><tr><th scope="col">{first}</th>{heads}</tr></thead>'
         f"<tbody>{''.join(rows)}</tbody></table></div>"
     )
@@ -65,6 +68,10 @@ def _difference(index, values, t):
         return t("Missing server counts", "服务未提供完整计数")
     if len(values) == 1:
         return t("Median and observed range", "中位数与实测范围")
+    if len(values) > 2:
+        spread = _format(max(values) - min(values))
+        unit = "tok/s" if index == 3 else "ms"
+        return t(f"Median spread · {spread} {unit}", f"中位数极差 · {spread} {unit}")
     delta = values[1] - values[0]
     if abs(delta) < 0.005:
         return t("Same median to two decimals", "中位数保留两位小数时相同")
@@ -99,7 +106,7 @@ def _cards(medians, samples, t):
         high = max((v or 0 for v in values), default=0) or 1
         hint = t("Higher is better", "越高越好") if index == 3 else t("Lower is better", "越低越好")
         parts.append(f'<section class="card"><div class="row"><h3>{title}</h3><small>{hint}</small></div>')
-        for label, value, sample in zip("AB", values, samples, strict=False):
+        for label, value, sample in zip(LETTERS, values, samples, strict=False):
             width = (value or 0) / high * 100
             text = "N/A" if value is None else f"{_format(value)} <em>{unit}</em>"
             parts.append(
@@ -117,18 +124,128 @@ def _cards(medians, samples, t):
     return "".join(parts) + "</div>"
 
 
+def _trend(medians, lang):
+    """Zero-based median trend lines in the caller's explicit selection order."""
+    t = translator(lang)
+    parts = ['<div class="cards trends">']
+    for i in (0, 1, 3):
+        values = [row[i] for row in medians]
+        parts.append(f'<section class="trend"><h3>{COLUMNS[lang][i]}</h3>')
+        if None in values:
+            parts.append(f"<p>{t('Incomplete series', '数据不全')} · N/A</p></section>")
+            continue
+        top = max(values) or 1
+        points = [(12 + 256 * j / (len(values) - 1), 81 - 70 * v / top) for j, v in enumerate(values)]
+        line = " ".join(f"{x:.2f},{y:.2f}" for x, y in points)
+        parts.append(
+            '<svg viewBox="0 0 280 108" aria-hidden="true">'
+            '<path d="M12 11H268 M12 46H268 M12 81H268" stroke="#d8e2eb"/>'
+            f'<polyline points="{line}" fill="none" stroke="currentColor" stroke-width="2.5"/>'
+        )
+        for letter, (x, y) in zip(LETTERS, points, strict=False):
+            parts.append(
+                f'<circle cx="{x:.2f}" cy="{y:.2f}" r="4" fill="currentColor"/>'
+                f'<text x="{x:.2f}" y="101" text-anchor="middle">{letter}</text>'
+            )
+        delta = relative_change(values[0], values[-1])
+        change = "N/A" if delta is None else f"{delta:+.1%}"
+        parts.append(
+            f'</svg><div class="endpoints"><span>{_format(values[0])} → {_format(values[-1])}</span>'
+            f"<strong>{change}</strong></div></section>"
+        )
+    return "".join(parts) + "</div>"
+
+
+def _detail_sections(series, lang):
+    t = translator(lang)
+    diagnostics, performance, stats, requests = [], [], [], []
+    monitored = False
+    for letter, group in zip(LETTERS, series, strict=False):
+        rows = group["runs"]
+        for target, pairs in (
+            (diagnostics, insights.diagnostics(group, lang)),
+            (performance, insights.rates(group, lang)),
+        ):
+            if pairs:
+                details = "".join(f"<div><dt>{key}</dt><dd>{value}</dd></div>" for key, value in pairs)
+                target.append(
+                    f'<div class="band"><b class="{letter.lower()}">{letter}</b><dl>{details}</dl></div>'
+                )
+        monitored |= "samples" in group.get("aggregate", {})
+        for metric, *values in insights.stability(rows, lang):
+            cells = "".join(f"<td>{value}</td>" for value in values)
+            stats.append(f'<tr><th scope="row">{letter} · {metric}</th>{cells}</tr>')
+        for n, row in enumerate(rows, 1):
+            stop, model = (
+                name(row.get("finish_reason", "unknown"), lang),
+                name(row.get("model_check", "unknown"), lang),
+            )
+            cache, fresh = (_format(number(row.get(k), True), 0) for k in CACHE_METRICS)
+            requests.append(
+                f'<tr><th scope="row">{letter} · {n:02d}</th><td>{stop}</td><td>{model}</td>'
+                f"<td>{cache}</td><td>{fresh}</td></tr>"
+            )
+    parts = [f"<h2>{t('Response checks', '响应核验')}</h2>", *diagnostics]
+    if performance:
+        parts.extend([f"<h2>{t('Throughput and resources', '吞吐与资源')}</h2>", *performance])
+        parts.append(
+            t(
+                "<p>Aggregate throughput uses the total wall time of measured request batches.</p>",
+                "<p>总吞吐按各批正式请求的实际用时计算，不计预热和批次间隔。</p>",
+            )
+        )
+    if monitored:
+        parts.append(
+            t(
+                "<p>System-wide estimates include other processes. Power and efficiency require active samples.</p>",
+                "<p>系统级估算包含其他进程的开销，功耗和能效需要运行中采样。</p>",
+            )
+        )
+    parts.append(
+        _table(
+            t("Stability", "稳定性"),
+            t("Metric", "指标"),
+            stats,
+            "stability",
+            lang,
+            ("CV (%)", t("Median 95% CI", "中位数 95% 区间"), "P5", "P95"),
+        )
+    )
+    parts.append(
+        t(
+            "<p>Sample CV uses at least 2 observations. The median interval assumes independent observations (6+). P5 and P95 require 20.</p>",
+            "<p>样本变异系数至少需要 2 次观测，中位数区间假设观测独立且至少 6 次，P5 和 P95 至少需要 20 次。</p>",
+        )
+    )
+    parts.append(
+        _table(
+            t("Response details", "逐轮响应明细"),
+            t("Run", "轮次"),
+            requests,
+            "checks",
+            lang,
+            (
+                t("Finish", "结束原因"),
+                t("Model ID", "模型核对"),
+                t("Cached tokens", "命中 token"),
+                t("Evaluated tokens", "新处理 token"),
+            ),
+        )
+    )
+    return "".join(parts)
+
+
 def render(report, lang="en"):
     lang = "zh" if lang == "zh" else "en"
     t = translator(lang)
     series = report["series"]
-    if not 1 <= len(series) <= 2 or any(not 1 <= len(group["runs"]) <= 50 for group in series):
-        raise ValueError("Expected one or two non-empty series.")
+    if not 1 <= len(series) <= len(LETTERS) or any(not 1 <= len(group["runs"]) <= 50 for group in series):
+        raise ValueError("Expected 1–8 non-empty series.")
     demo = report.get("demo") is True
-    title = t("Inference report", "本机推理性能报告")
+    trend = report.get("order") == "history" and len(series) > 1
+    title = t("Performance history", "历史成绩趋势") if trend else t("Inference report", "本机推理性能报告")
     css = files("llmbench").joinpath("report.css").read_text(encoding="utf-8")
-    keys = ("first", "total", "tokens", "rate")
-    labels = "".join(f'--{key}:"{label}";' for key, label in zip(keys, COLUMNS[lang], strict=True))
-    parts = [_HEAD.format(t("en", "zh-CN"), title), css, ":root{" + labels + "}", _BRAND]
+    parts = [_HEAD.format(t("en", "zh-CN"), title), css, _BRAND]
     if demo:
         parts.append(f'<b class="chip demo">{t("Synthetic demo", "模拟数据")}</b>')
     else:
@@ -141,7 +258,7 @@ def render(report, lang="en"):
                 "<p>以下为模拟数据，未测试任何真实硬件或模型。</p>",
             )
         )
-    if report.get("order") == "separate":
+    if report.get("order") == "separate" or trend:
         parts.append(
             t(
                 "<p>Compared from saved runs. Check that the hardware and backend settings match.</p>",
@@ -155,15 +272,32 @@ def render(report, lang="en"):
         (t("Warm-ups", "每组预热"), _format(number(report.get("warmups"), True), 0)),
         (
             t("Measured runs", "正式轮数"),
-            " · ".join(f"{letter} × {len(g['runs'])}" for letter, g in zip("AB", series, strict=False)),
+            " · ".join(f"{letter} × {len(g['runs'])}" for letter, g in zip(LETTERS, series, strict=False)),
         ),
     ]
     if len(series) > 1:
         metadata.append((t("Order", "顺序"), name(report.get("order"), lang)))
+    if not demo:
+        metadata.append((t("Concurrency", "并发数"), _format(number(report.get("concurrency", 1), True), 0)))
+        cache = (
+            t("Off requested", "请求关闭")
+            if report.get("no_cache_prompt") is True
+            else t("Server default", "服务默认")
+        )
+        metadata.append((t("Prompt cache", "提示词缓存"), cache))
+        for key, label in (
+            ("input_tokens", t("Target input", "目标输入")),
+            ("num_ctx", t("Context", "上下文窗口")),
+        ):
+            if number(report.get(key), True) is not None:
+                metadata.append((label, _format(report[key], 0)))
     parts.append("<dl>" + "".join(f"<div><dt>{k}</dt><dd>{v}</dd></div>" for k, v in metadata) + "</dl>")
+    notes = insights.warnings(report, lang)
+    if notes:
+        parts.append('<ul class="notices">' + "".join(f"<li>{note}</li>" for note in notes) + "</ul>")
 
     summary, runs, medians, samples, tails = [], [], [], [], []
-    for letter, group in zip("AB", series, strict=False):
+    for letter, group in zip(LETTERS, series, strict=False):
         data = group["runs"]
         cols = list(columns(data))
         samples.append(cols)
@@ -177,27 +311,29 @@ def render(report, lang="en"):
             runs.append(
                 f'<tr><th scope="row" class="{letter.lower()}">{letter} · {index:02d}</th>{_cells(values)}</tr>'
             )
-    parts.append(_cards(medians, samples, t))
-    if len(medians) == 2:
-        summary.append(_change(medians[0], medians[1], t))
+    if trend:
+        parts.append(
+            t(
+                "<p>A → last follows your selected order. Each chart starts at zero.</p>",
+                "<p>从 A 开始按所选顺序展示，各图纵轴从零起算。</p>",
+            )
+        )
+        parts.append(_trend(medians, lang))
+    else:
+        parts.append(_cards(medians, samples, t))
+    for letter, row in zip(LETTERS[1:], medians[1:], strict=False):
+        summary.append(_change(medians[0], row, t, letter))
     parts.append(_table(t("Median results", "中位数对比"), t("Series", "组别"), summary, "summary", lang))
-    if len(medians) == 2:
+    if len(medians) >= 2:
         parts.append(
             t(
                 "<p>Changes are relative to A. Check output lengths before comparing total time.</p>",
                 "<p>变化百分比以 A 为基准。比较总耗时时，请同时核对输出长度。</p>",
             )
         )
-    if not demo and reached_cap(report):
-        parts.append(
-            t(
-                "<p>At least one run reached the output cap. Answers may be incomplete.</p>",
-                "<p>至少一轮已达到输出上限，回答可能不完整。</p>",
-            )
-        )
     if has_server_metrics(series):
         parts.append(f"<h2>{t('Server measurements · medians', '服务端测量 · 中位数')}</h2><dl>")
-        for letter, group in zip("AB", series, strict=False):
+        for letter, group in zip(LETTERS, series, strict=False):
             prompt, decode = centers(group["runs"], SERVER_METRICS)
             parts.append(
                 f"<div><dt>{letter} · {t('Prompt tokens', '输入 token 数')}</dt><dd>{_format(prompt, 0)}</dd></div>"
@@ -211,6 +347,8 @@ def render(report, lang="en"):
                 "</dl><p>解码速度使用后端报告的生成耗时。缓存可能影响输入 token 计数。</p>",
             )
         )
+    if not demo:
+        parts.append(_detail_sections(series, lang))
     if tails:
         parts.append(_table(t("95th percentile", "第 95 百分位数"), t("Series", "组别"), tails, "p95", lang))
         parts.append(

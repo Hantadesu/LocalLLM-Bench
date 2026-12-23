@@ -7,12 +7,14 @@ import sys
 import warnings
 from itertools import pairwise
 
-from . import __version__, engine, hardware, transport
+from . import __version__, hardware, insights, transport
 from .labels import translator
-from .metrics import ORDERS, SERVER_METRICS, centers, clean_report, has_server_metrics, reached_cap
-from .runner import Plan, discover, synthetic, validate_choices
-from .storage import compare, save_report
+from .metrics import ORDERS, SERVER_METRICS, centers, clean_report, has_server_metrics
+from .monitor import DEFAULT_INTERVAL
+from .runner import Plan, discover, list_token, select_exact, synthetic, validate_choices
+from .storage import compare, history, recent_runs, save_report
 from .transport import PORTS, BenchError
+from .workloads import PROMPTS, read_private_text
 
 
 class UsageError(Exception):
@@ -46,14 +48,43 @@ def parser(lang):
             "reveal model IDs on stdout (avoid when recording)", "在终端显示模型 ID（录屏或重定向时请勿使用）"
         ),
     )
-    run = commands.add_parser("run", help=t("test one or two local models", "测试一到两个本机模型"))
-    run.add_argument(
+    run = commands.add_parser("run", help=t("test 1–8 local models", "测试 1 到 8 个本机模型"))
+    selection = run.add_mutually_exclusive_group(required=True)
+    selection.add_argument(
         "--models",
         type=int,
         nargs="+",
-        required=True,
         metavar="N",
-        help=t("one or two positions in the model list, starting at 1", "一个或两个模型编号，从 1 开始"),
+        help=t("1–8 positions in the current list, starting at 1", "1 到 8 个当前模型编号，从 1 开始"),
+    )
+    selection.add_argument(
+        "--model-file",
+        metavar="FILE",
+        help=t(
+            "read exact IDs in order, one per line (private UTF-8 file)",
+            "私有 UTF-8 文件，按顺序每行一个完整 ID",
+        ),
+    )
+    selection.add_argument(
+        "--pick",
+        action="store_true",
+        help=t(
+            "show IDs and pick from the same list in a private terminal",
+            "在私密终端显示 ID 并从同一列表中选择",
+        ),
+    )
+    run.add_argument(
+        "--expect-list",
+        metavar="TOKEN",
+        help=t(
+            "pin --models to the list token from models --show-ids",
+            "将编号锁定到 models --show-ids 给出的列表校验值",
+        ),
+    )
+    run.add_argument(
+        "--strict-model",
+        action="store_true",
+        help=t("require an exact returned model ID on every request", "每次请求都需返回完全一致的模型 ID"),
     )
     run.add_argument(
         "--runs", type=int, default=3, help=t("1-50 per model (default 3)", "每个模型 1 到 50 轮，默认 3")
@@ -64,21 +95,90 @@ def parser(lang):
     run.add_argument(
         "--max-tokens", type=int, default=128, help=t("output limit (default 128)", "输出上限，默认 128")
     )
-    run.add_argument(
+    tasks = run.add_mutually_exclusive_group()
+    tasks.add_argument(
         "--workload",
-        choices=engine.PROMPTS,
+        choices=(*PROMPTS, "long"),
         default="paper",
         help=t("built-in prompt (default paper)", "内置任务，默认英文科普"),
+    )
+    tasks.add_argument(
+        "--prompt-file",
+        metavar="FILE",
+        help=t(
+            "send a private UTF-8 task to the local service (≤256 KiB)",
+            "向本机服务发送私有 UTF-8 任务（≤256 KiB）",
+        ),
+    )
+    run.add_argument(
+        "--input-tokens",
+        type=int,
+        help=t(
+            "approximate long prompt size (256–131072, default 4096)",
+            "长输入目标（256 到 131072，默认 4096）",
+        ),
+    )
+    run.add_argument(
+        "--num-ctx", type=int, help=t("set the Ollama context window", "设置原生 Ollama 上下文窗口")
+    )
+    run.add_argument(
+        "--no-cache-prompt",
+        action="store_true",
+        help=t(
+            "ask llama.cpp to disable prompt reuse (OpenAI API)",
+            "请求 llama.cpp 关闭提示词复用（OpenAI 接口）",
+        ),
+    )
+    run.add_argument(
+        "--concurrency",
+        type=int,
+        default=1,
+        help=t(
+            "simultaneous requests per model (1–16, at most --runs)",
+            "单模型并发数（1 到 16，不超过正式请求数）",
+        ),
+    )
+    run.add_argument(
+        "--monitor",
+        action="store_true",
+        help=t(
+            "sample local system load, VRAM and available power readings",
+            "采集本机负载、显存和可用的功率读数",
+        ),
+    )
+    run.add_argument(
+        "--sample-interval",
+        type=float,
+        default=DEFAULT_INTERVAL,
+        help=t("seconds between readings (0.1–10, default 0.5)", "采样间隔秒数（0.1 到 10，默认 0.5）"),
     )
     run.add_argument(
         "--order",
         choices=ORDERS,
         default="grouped",
-        help=t("finish A then B, or alternate AB/BA", "先测完 A 再测 B，或按 AB、BA 交替"),
+        help=t("group by model or reverse the order every wave", "按模型分组，或每批反转模型顺序"),
     )
     saved = commands.add_parser("compare", help=t("compare two saved runs offline", "离线对比两组实测结果"))
     for ref in ("left", "right"):
         saved.add_argument(ref, help=t("run-001 or run-002:B", "例如 run-001 或 run-002:B"))
+    past = commands.add_parser(
+        "history", help=t("list or chart saved series offline", "离线浏览或绘制历史趋势")
+    )
+    past.add_argument(
+        "references",
+        nargs="*",
+        metavar="RUN",
+        help=t(
+            "2–8 series in time order, e.g. run-001:A run-002:B",
+            "按时间顺序提供 2 到 8 组，如 run-001:A run-002:B",
+        ),
+    )
+    for cmd in (saved, past):
+        cmd.add_argument(
+            "--same-prompt",
+            action="store_true",
+            help=t("confirm that private prompt contents match", "确认不同测试所用的私有提示词相同"),
+        )
     for cmd in (listing, run):
         cmd.add_argument(
             "--backend",
@@ -100,7 +200,7 @@ def parser(lang):
             action="store_true",
             help=t("prompt privately for a trusted local server key", "通过隐藏输入读取可信本机服务的密钥"),
         )
-    for cmd in (demo, run, saved):
+    for cmd in (demo, run, saved, past):
         cmd.add_argument(
             "--save", action="store_true", help=t("save HTML and JSON locally", "在本地保存 HTML 和 JSON")
         )
@@ -139,7 +239,7 @@ def parser(lang):
     )
     memory.add_argument("--no-probe", action="store_true", help=t("skip hardware check", "不检测硬件"))
     gui = commands.add_parser("gui", help=t("open the optional desktop app", "打开可选的桌面界面"))
-    for cmd in (root, demo, listing, run, saved, memory, gui):
+    for cmd in (root, demo, listing, run, saved, past, memory, gui):
         cmd.add_argument(
             "--lang",
             choices=("en", "zh"),
@@ -186,10 +286,12 @@ def _list(ids, reveal, t):
         )
 
 
-def _progress(t):
+def _progress(t, width=1):
     def show(letter, warmup, index, total):
         action = t("warm-up", "预热") if warmup else t("run", "正式")
-        print(f"  {letter}  {action} {index}/{total}", flush=True)
+        end = index if warmup else min(total, index + width - 1)
+        position = str(index) if end == index else f"{index}–{end}"
+        print(f"  {letter}  {action} {position}/{total}", flush=True)
 
     return show
 
@@ -203,6 +305,8 @@ def summary(data, lang="en"):
     )
     if data["order"] == "separate":
         title = t("SAVED MEASUREMENTS", "已保存的实测对比")
+    elif data["order"] == "history":
+        title = t("HISTORY · in selection order", "历史趋势 · 按选择顺序")
     print("\n" + title)
     print(
         t(
@@ -225,13 +329,8 @@ def summary(data, lang="en"):
             tokens = "N/A" if prompt is None else f"{prompt:g}"
             rate = "N/A" if decode is None else f"{decode:.2f}"
             print(f"   {group['label']}  {tokens:>27}{rate:>16}")
-    if not data["demo"] and reached_cap(data):
-        print(
-            t(
-                "Some runs reached the output cap. Answers may be incomplete.",
-                "部分轮次已达到输出上限，回答可能不完整。",
-            )
-        )
+    for line in insights.details(data, lang):
+        print(line)
     print(
         t(
             "E2E includes first-text delay. Missing token counts appear as N/A.",
@@ -339,7 +438,7 @@ def _interactive(lang):
         numbers = input(prompt).strip()
         if numbers.lower() == "show":
             _list(ids, True, t)
-            numbers = input(t("One or two model numbers: ", "输入一个或两个模型编号："))
+            numbers = input(t("1–8 model numbers: ", "输入 1 到 8 个模型编号："))
         return plan.measure(ids, [int(n) for n in numbers.split()], progress=_progress(t))
     if mode == "3":
         value = input(
@@ -368,6 +467,105 @@ def _desktop(lang):
     launch(lang)
 
 
+def _plan(args):
+    if args.models is not None:
+        validate_choices(args.models)
+    elif args.expect_list is not None:
+        raise BenchError("Use --expect-list with --models.", "请为 --models 提供列表校验值。")
+    if args.pick and (args.json or not sys.stdin.isatty() or not sys.stdout.isatty()):
+        raise BenchError(
+            "Use --pick only in a private terminal without --json.",
+            "请仅在私密终端使用 --pick，不能同时使用 --json。",
+        )
+    custom = read_private_text(args.prompt_file) if args.prompt_file is not None else None
+    return Plan(
+        backend=args.backend,
+        port=args.port,
+        runs=args.runs,
+        warmups=args.warmups,
+        max_tokens=args.max_tokens,
+        timeout=args.timeout,
+        workload="custom" if custom else args.workload,
+        order=args.order,
+        concurrency=args.concurrency,
+        input_tokens=args.input_tokens,
+        custom_prompt=custom,
+        num_ctx=args.num_ctx,
+        no_cache_prompt=args.no_cache_prompt,
+        strict_model=args.strict_model,
+        monitor=args.monitor,
+        sample_interval=args.sample_interval,
+    )
+
+
+def _online(args, lang):
+    t = translator(lang)
+    transport.validate(args.backend, args.port, args.timeout)
+    plan = _plan(args) if args.action == "run" else None
+    wanted = read_private_text(args.model_file) if plan and args.model_file is not None else None
+    api_key = _ask_key(args, t)
+    ids = discover(backend=args.backend, port=args.port, timeout=args.timeout, api_key=api_key)
+    if plan is None:
+        _list(ids, args.show_ids, t)
+        if args.show_ids:
+            print("--expect-list", list_token(ids, args.backend, args.port))
+        else:
+            print(t("Use --show-ids in private to see names.", "仅在私密环境中使用 --show-ids 显示名称。"))
+        return None
+    if wanted:
+        choices = select_exact(ids, wanted)
+    elif args.pick:
+        _list(ids, True, t)
+        choices = [int(n) for n in input(t("1–8 model numbers: ", "输入 1 到 8 个模型编号：")).split()]
+    else:
+        choices = args.models
+        if args.expect_list is not None:
+            if list_token(ids, args.backend, args.port) != args.expect_list:
+                raise BenchError(
+                    "Model list changed or token invalid. Check the selection again.",
+                    "模型列表已变化或校验值无效，请重新核对选择。",
+                )
+        elif not args.json:
+            print(
+                t(
+                    "Model positions may change. Pin with --expect-list or use --model-file.",
+                    "模型编号可能变化，可用 --expect-list 锁定列表或使用 --model-file。",
+                )
+            )
+
+    def show_live(label, values):
+        line = insights.live_text(values, lang)
+        if line:
+            print(f"  {label}  {line}", flush=True)
+
+    return plan.measure(
+        ids,
+        choices,
+        api_key=api_key,
+        progress=None if args.json else _progress(t, plan.concurrency),
+        on_sample=None if args.json else show_live,
+    )
+
+
+def _catalogue(args, lang):
+    t = translator(lang)
+    if args.save or args.same_prompt:
+        raise BenchError("Supply 2–8 series to chart a history.", "请提供 2 到 8 组结果以绘制趋势图。")
+    entries = recent_runs()
+    if args.json:
+        print(json.dumps(entries, allow_nan=False))
+    elif not entries:
+        print(t("No compatible local runs found.", "未找到兼容的本机实测结果。"))
+    else:
+        print(t("Latest run numbers · choose 2–8 in time order", "最近的报告编号 · 请按时间选择 2 到 8 组"))
+        for item in entries:
+            rate = insights.fmt(item["medians"]["tokens_per_second"])
+            print(
+                f"{item['reference']}  {item['backend']}  {item['workload']}  "
+                f"n={item['count']}  ×{item['concurrency']}  {rate} tok/s"
+            )
+
+
 def _execute(args, lang):
     t = translator(lang)
     if args.action == "gui":
@@ -379,33 +577,15 @@ def _execute(args, lang):
     if getattr(args, "csv", False) and not args.save:
         raise BenchError("Use --csv together with --save.", "请配合 --save 使用 --csv。")
     if args.action in ("models", "run"):
-        transport.validate(args.backend, args.port, args.timeout)
-        if args.action == "run":
-            validate_choices(args.models)
-            plan = Plan(
-                args.backend,
-                args.port,
-                args.runs,
-                args.warmups,
-                args.max_tokens,
-                args.timeout,
-                args.workload,
-                args.order,
-            )
-        api_key = _ask_key(args, t)
-        ids = discover(backend=args.backend, port=args.port, timeout=args.timeout, api_key=api_key)
-        if args.action == "models":
-            _list(ids, args.show_ids, t)
-            if not args.show_ids:
-                print(
-                    t("Use --show-ids in private to see names.", "仅在私密环境中使用 --show-ids 显示名称。")
-                )
-            return
-        data = plan.measure(ids, args.models, api_key=api_key, progress=None if args.json else _progress(t))
+        data = _online(args, lang)
     elif args.action == "demo":
         data = synthetic()
     elif args.action == "compare":
-        data = compare(args.left, args.right)
+        data = compare(args.left, args.right, same_prompt=args.same_prompt)
+    elif args.action == "history":
+        if not args.references:
+            return _catalogue(args, lang)
+        data = history(args.references, same_prompt=args.same_prompt)
     else:
         data = _interactive(lang)
     if data:
