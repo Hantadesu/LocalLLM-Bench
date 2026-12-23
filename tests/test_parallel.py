@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from llmbench import monitor
+from llmbench import insights, monitor
 from llmbench.metrics import aggregate, clean_report
 from llmbench.monitor import Sampler, Snapshot, summarize
 from llmbench.runner import Plan
@@ -258,6 +258,25 @@ class SamplingTests(unittest.TestCase):
         data = aggregate(rows, windows)
         for key in ["cpu_watts", "cpu_joules", "gpu_tokens_per_joule", "aggregate_tokens_per_second"]:
             self.assertNotIn(key, data)
+
+    def test_live_vram_displays_current_value_instead_of_a_past_peak(self):
+        observed = threading.Event()
+        readings = []
+
+        def capture(values):
+            readings.append(values)
+            observed.set()
+
+        first = {"vram_peak_mib": 2048}
+        current = {"vram_peak_mib": 512}
+        with patch("llmbench.monitor._gpu", side_effect=lambda: current if sampled.points else first):
+            sampled = Sampler(0.1, capture)
+            with sampled:
+                self.assertTrue(observed.wait(3))
+        self.assertEqual(readings[0]["vram_used_mib"], 512)
+        self.assertNotIn("vram_peak_mib", readings[0])
+        self.assertIn("当前显存 MiB 512", insights.live_text(readings[0], "zh"))
+        self.assertIn("Peak VRAM", insights.live_text(first, "en"))
 
     def test_defaults_do_not_probe_and_sampling_stops_on_exception(self):
         with (

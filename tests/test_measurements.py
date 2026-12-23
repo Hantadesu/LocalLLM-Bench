@@ -103,6 +103,14 @@ class MeasurementTests(unittest.TestCase):
                 else:
                     self.assertNotIn("cache_ignored", data["warnings"])
 
+    def test_equal_input_count_with_unequal_cache_depths(self):
+        first = dict(ttft_ms=1, elapsed_ms=10, prompt_tokens=58, cached_tokens=57)
+        other = dict(first, cached_tokens=4)
+        data = result(first, other)
+        self.assertEqual(data["series"][0]["cache_state"], "hit")
+        self.assertIn("cache_differs", data["warnings"])
+        self.assertNotIn("cache_differs", result(first, first)["warnings"])
+
     def test_cache_status_and_nondefault_payload(self):
         for values, state in [
             ([None, None], "unknown"),

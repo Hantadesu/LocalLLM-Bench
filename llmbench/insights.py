@@ -27,8 +27,9 @@ def warnings(data, lang):
 
 
 def live_text(values, lang):
+    labels_now = {"vram_used_mib": ("VRAM MiB", "当前显存 MiB"), **SENSOR_LABELS}
     return "    ".join(
-        f"{labels[lang == 'zh']} {fmt(values[k], 1)}" for k, labels in SENSOR_LABELS.items() if k in values
+        f"{labels[lang == 'zh']} {fmt(values[k], 1)}" for k, labels in labels_now.items() if k in values
     )
 
 
