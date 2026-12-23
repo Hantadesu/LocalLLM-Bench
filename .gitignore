@@ -1,6 +1,7 @@
 # Local runs and developer environments
 reports/
 *.local.json
+*.local.txt
 *.log
 *.jsonl
 .env

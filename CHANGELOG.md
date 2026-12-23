@@ -1,5 +1,22 @@
 # Changes
 
+## 0.3.0
+
+### Measurements
+
+- Keep explicit length limits even when the response ends below the configured output cap or omits token counts. Show model ID checks, cached tokens and newly evaluated prompt tokens separately.
+- Select from one list, pin model numbers or use a private file of exact IDs. Optional strict verification stops on a missing or mismatched response ID.
+- Benchmark up to eight models and 16 concurrent requests per measured batch. Compare single-request latency with aggregate wall-clock throughput. Stop all active reads on cancellation, including stalled Windows reads.
+- Add long synthetic input, a native Ollama context setting, a llama.cpp cache-off request and private UTF-8 tasks.
+- Optional CPU, GPU, VRAM and power sampling with separate CPU package and GPU energy estimates. Unsupported data stays unavailable.
+
+### Reports and distribution
+
+- Offline history charts for 2–8 saved series, CV, median confidence intervals and P5/P95. Compatible 0.2.0 runs can be imported with missing counters marked unknown.
+- Preserve test settings when switching desktop languages. New desktop controls cover batch selection, live monitoring, offline history and diagnostic details.
+- Export fixed status fields, settings and optional resource summaries. CSV includes repeated per-batch and per-series values. Reports omit model names, task text and response text.
+- Add Linux, macOS and Windows CI, a portable Windows x64 ZIP with CPython and Tk, and release checks for the single-file app, source package and wheel.
+
 ## 0.2.0
 
 ### Benchmarking

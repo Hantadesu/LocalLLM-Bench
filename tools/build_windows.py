@@ -137,8 +137,17 @@ def _members(raw):
 
 def _portable_files():
     yield APPLICATION, build()
-    for name in ("LICENSE", "README.md", "README.zh-CN.md", "SECURITY.md", "docs/measurements.md"):
+    for name in (
+        "LICENSE",
+        "README.md",
+        "README.zh-CN.md",
+        "CHANGELOG.md",
+        "SECURITY.md",
+        "docs/measurements.md",
+    ):
         yield name, (ROOT / name).read_bytes().replace(b"\r\n", b"\n")
+    for name in ("docs/demo-en.png", "docs/demo-zh.png"):
+        yield name, (ROOT / name).read_bytes()
     for name, mode in STARTERS.items():
         yield name, launcher(mode)
     yield (
