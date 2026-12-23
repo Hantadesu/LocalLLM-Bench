@@ -59,7 +59,9 @@ Monitoring starts only with `--monitor` or the desktop checkbox. The default 0.5
 | Peak VRAM | Highest sampled sum of occupied memory in MiB during the measured requests. Brief peaks between samples can be missed. |
 | CPU package power | Readable top-level Linux RAPL package counters, differenced in microjoules with a single wrap allowance. Nested zones are excluded. No privilege elevation is attempted. |
 
-Bracketing samples allow a time-weighted average clipped to the actual batch interval. GPU readings use linear interpolation. CPU ticks and energy counters use interval differences. Active sample counts exclude readings outside the window. Without an in-window sample, only CPU tick utilization can be reported. Missing intervals suppress the affected aggregate. Energy in joules is the sum of power in watts multiplied by measured seconds. Efficiency is total reported output tokens divided by positive joules for that source. CPU package and GPU are separate estimates. They include other activity, omit unmeasured components and do not estimate electricity at the wall.
+Bracketing samples allow a time-weighted average clipped to the actual batch interval. GPU readings use linear interpolation. CPU utilization uses the ratio of busy to total tick deltas summed over the clipped window. Identical adjacent CPU counters add zero ticks. Missing or invalid readings suppress the affected aggregate. Active sample counts exclude readings outside the window. Without an in-window sample, only CPU tick utilization can be reported.
+
+Energy in joules is the sum of power in watts multiplied by measured seconds. Efficiency is total reported output tokens divided by positive joules for that source. CPU package and GPU are separate estimates. They include other activity, omit unmeasured components and do not estimate electricity at the wall.
 
 ## Statistics and export
 
