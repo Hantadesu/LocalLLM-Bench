@@ -2,53 +2,11 @@
 
 import json
 import os
-import threading
 import unittest
-from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 
 from llmbench.engine import BenchError, list_models, run_once
-
-
-def event(**fields):
-    return b"data: " + json.dumps(fields).encode() + b"\n"
-
-
-TEXT = event(choices=[{"delta": {"content": "synthetic-output"}}])
-DONE = b"data: [DONE]\n\n"
-
-
-@contextmanager
-def serve(*replies):
-    requests = []
-
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def do_GET(self):
-            raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            request = json.loads(raw) if raw else None
-            requests.append((self.path, request, self.headers))
-            status, body = replies[min(len(requests), len(replies)) - 1]
-            self.send_response(status)
-            self.send_header("Content-Length", str(len(body)))
-            if status == 302:
-                self.send_header("Location", "/unexpected")
-            self.end_headers()
-            self.wfile.write(body)
-
-        do_POST = do_GET
-
-    with HTTPServer(("127.0.0.1", 0), Handler) as server:
-        worker = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
-        worker.start()
-        try:
-            yield server.server_port, requests
-        finally:
-            server.shutdown()
-            worker.join()
+from tests.fixtures import DONE, TEXT, event, serve
 
 
 class EngineTests(unittest.TestCase):
@@ -72,10 +30,15 @@ class EngineTests(unittest.TestCase):
             with patch("llmbench.engine.time") as clock:
                 clock.perf_counter.side_effect = [0, 0.1, 0.2, 0.5, 1.8, 1.9, 2]
                 result = run_once("synthetic-model", port, max_tokens=50)
-        self.assertEqual(result, {
-            "ttft_ms": 500.0, "elapsed_ms": 2000.0,
-            "completion_tokens": 40, "tokens_per_second": 20.0,
-        })
+        self.assertEqual(
+            result,
+            {
+                "ttft_ms": 500.0,
+                "elapsed_ms": 2000.0,
+                "completion_tokens": 40,
+                "tokens_per_second": 20.0,
+            },
+        )
         path, body, headers = requests[0]
         self.assertEqual(path, "/v1/chat/completions")
         self.assertEqual(body["model"], "synthetic-model")
@@ -120,8 +83,11 @@ class EngineTests(unittest.TestCase):
             for port in (0, 65536, True, "1234", "example.invalid"):
                 with self.assertRaises(BenchError):
                     list_models(port)
-            for args in ({"model": "bad\nname"}, {"model": "ok", "max_tokens": 0},
-                         {"model": "ok", "timeout": float("nan")}):
+            for args in (
+                {"model": "bad\nname"},
+                {"model": "ok", "max_tokens": 0},
+                {"model": "ok", "timeout": float("nan")},
+            ):
                 with self.assertRaises(BenchError):
                     run_once(**args)
             connect.assert_not_called()

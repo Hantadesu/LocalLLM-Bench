@@ -5,12 +5,12 @@ import json
 import os
 import tempfile
 import unittest
-from contextlib import redirect_stdout, redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 import bench
-from test_engine import DONE, TEXT, event, serve
+from tests.fixtures import DONE, TEXT, event, serve
 
 
 class LauncherTests(unittest.TestCase):
@@ -27,8 +27,9 @@ class LauncherTests(unittest.TestCase):
         return stream.getvalue()
 
     def test_demo_offline_and_save_is_opt_in(self):
-        with patch("socket.socket", side_effect=AssertionError), patch(
-            "bench.hardware.detect", side_effect=AssertionError
+        with (
+            patch("socket.socket", side_effect=AssertionError),
+            patch("bench.hardware.detect", side_effect=AssertionError),
         ):
             self.assertIn("SYNTHETIC", self.invoke("demo"))
             self.assertEqual(list(Path.cwd().iterdir()), [])
@@ -45,13 +46,14 @@ class LauncherTests(unittest.TestCase):
         listing = json.dumps({"data": [{"id": name} for name in ids]}).encode()
         response = TEXT + event(usage={"completion_tokens": 10}, extra="private-data") + DONE
         with serve((200, listing), (200, response)) as (port, requests):
-            terminal = self.invoke("run", "--models", "1", "2", "--runs", "2", "--warmups", "1",
-                                   "--port", str(port), "--save")
+            terminal = self.invoke(
+                "run", "--models", "1", "2", "--runs", "2", "--warmups", "1", "--port", str(port), "--save"
+            )
         self.assertEqual([r[1]["model"] for r in requests[1:]], [ids[0]] * 3 + [ids[1]] * 3)
         dest = Path("reports/run-001")
         output = (dest / "metrics.json").read_text(encoding="utf-8")
         page = (dest / "report.html").read_text(encoding="utf-8")
-        for marker in ids + ["synthetic-output", "private-data", "paper airplane", str(Path.cwd())]:
+        for marker in [*ids, "synthetic-output", "private-data", "paper airplane", str(Path.cwd())]:
             self.assertNotIn(marker, terminal + output + page)
         data = json.loads(output)
         self.assertFalse(data["demo"])
@@ -84,9 +86,11 @@ class LauncherTests(unittest.TestCase):
         with patch("builtins.input", side_effect=["1", "n"]):
             self.assertIn("SYNTHETIC", self.invoke())
         self.assertFalse(Path("reports").exists())
-        with patch("builtins.input", side_effect=["2", "", "1"]), patch(
-            "bench.engine.list_models", return_value=["example"]
-        ), patch("bench.engine.run_once", side_effect=bench.BenchError("Stopped")):
+        with (
+            patch("builtins.input", side_effect=["2", "", "1"]),
+            patch("bench.engine.list_models", return_value=["example"]),
+            patch("bench.engine.run_once", side_effect=bench.BenchError("Stopped")),
+        ):
             self.assertIn("Stopped", self.invoke(status=1))
 
     def test_capacity_calculation(self):
@@ -99,7 +103,7 @@ class LauncherTests(unittest.TestCase):
             self.invoke("memory", "--params-b", "nan", status=1)
 
     def test_unknown_data_filtered(self):
-        row = dict(zip(bench.METRICS, [0.1, 200, 1, 5]))
+        row = dict(zip(bench.METRICS, [0.1, 200, 1, 5], strict=True))
         self.assertEqual(bench.sample(dict(row, label="hidden")), row)
         with self.assertRaises(bench.BenchError):
             bench.sample(dict(row, ttft_ms="private"))

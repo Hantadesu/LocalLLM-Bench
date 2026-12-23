@@ -12,7 +12,10 @@ def sample(ttft=100, elapsed=1000, tokens=10, rate=10):
 
 def report(*groups):
     return {
-        "demo": True, "version": "0.1.0", "max_tokens": 128, "warmups": 1,
+        "demo": True,
+        "version": "0.1.0",
+        "max_tokens": 128,
+        "warmups": 1,
         "series": [{"label": "untrusted", "runs": rows} for rows in groups],
     }
 

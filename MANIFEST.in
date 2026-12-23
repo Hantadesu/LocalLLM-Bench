@@ -1,0 +1,11 @@
+include .gitattributes .gitignore
+include bench.py Start-Windows.cmd Start-Windows-ZH.cmd
+include README.zh-CN.md CHANGELOG.md CONTRIBUTING.md SECURITY.md
+include docs/demo-en.png docs/demo-zh.png docs/measurements.md
+include tools/build_zipapp.py
+include tests/__init__.py tests/fixtures.py tests/desktop_checks.py
+include tests/test_cli.py tests/test_distribution.py tests/test_engine.py tests/test_features.py
+include tests/test_hardware.py tests/test_protocols.py tests/test_report.py
+include tests/test_server_metrics.py tests/test_storage.py
+prune reports
+prune models

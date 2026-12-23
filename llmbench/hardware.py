@@ -23,6 +23,38 @@ def weights_gib(params_b: float, bits: float) -> float:
     return size
 
 
+def kv_cache_gib(
+    context: int, layers: int, kv_heads: int, head_dim: int, *, kv_bits: float = 16, parallel: int = 1
+) -> float:
+    """Dense K and V of equal width, for independent full-context sequences."""
+    shape = (context, layers, kv_heads, head_dim, parallel)
+    if any(type(n) is not int or not 1 <= n <= 2**31 - 1 for n in shape):
+        raise ValueError("Invalid cache shape.")
+    if type(kv_bits) not in (int, float) or not 0 < kv_bits <= 64:
+        raise ValueError("Invalid cache precision.")
+    gib = 2 * math.prod(shape) * kv_bits / (8 * _GIB)
+    if not 0 < gib <= 10**12:
+        raise ValueError("Invalid cache size.")
+    return gib
+
+
+def estimates(params_b, bits, *, budget=None, cache=0, reserve=0):
+    """Return ideal payload and optional budget headroom, all in GiB."""
+    for n in (cache, reserve):
+        if type(n) not in (int, float) or not 0 <= n <= 10**12:
+            raise ValueError("Invalid overhead.")
+    if budget is not None and (type(budget) not in (int, float) or not 0 < budget <= 10**12):
+        raise ValueError("Invalid memory budget.")
+    rows = []
+    for width in bits:
+        weights = weights_gib(params_b, width)
+        total = weights + cache + reserve
+        if total > 10**12:
+            raise ValueError("Invalid total.")
+        rows.append((width, weights, total, None if budget is None else budget - total))
+    return rows
+
+
 def _query(executable: str, *args: str) -> list[int]:
     """Run a system tool with a minimal environment, accepting only positive integers."""
     if not os.path.isabs(executable):
@@ -33,8 +65,14 @@ def _query(executable: str, *args: str) -> list[int]:
         env["SystemRoot"] = os.path.dirname(directory)
     try:
         result = subprocess.run(
-            [executable, *args], cwd=directory, env=env, timeout=3, check=True,
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            [executable, *args],
+            cwd=directory,
+            env=env,
+            timeout=3,
+            check=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError):
         return []
@@ -54,10 +92,15 @@ def _mac_value(key: str) -> int:
 def _windows() -> tuple[int, list[str]]:
     import ctypes
 
+    if not hasattr(ctypes, "WinDLL"):
+        return 0, []
+
     class MemoryStatus(ctypes.Structure):
         _fields_ = [
-            ("length", ctypes.c_uint32), ("load", ctypes.c_uint32),
-            ("physical", ctypes.c_uint64), ("remaining", ctypes.c_uint64 * 6),
+            ("length", ctypes.c_uint32),
+            ("load", ctypes.c_uint32),
+            ("physical", ctypes.c_uint64),
+            ("remaining", ctypes.c_uint64 * 6),
         ]
 
     # LOAD_LIBRARY_SEARCH_SYSTEM32 keeps the DLL search out of the working directory.
@@ -73,7 +116,8 @@ def _windows() -> tuple[int, list[str]]:
 
 def detect() -> dict:
     """Best-effort total capacities, with each NVIDIA GPU reported separately."""
-    total, unified, tools = 0, False, []
+    total, unified = 0, False
+    tools: list[str] = []
     if sys.platform == "linux":
         tools = ["/usr/bin/nvidia-smi", "/usr/lib/wsl/lib/nvidia-smi"]
         try:
